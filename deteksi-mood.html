@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deteksi Mood Realtime</title>
+<style>
+  /* [CSS 1] Variabel warna tema. Ubah di sini untuk mengganti seluruh palet. */
+  :root{
+    --bg:#0f1216; --panel:#181d24; --line:#2a323d; --text:#e8edf2; --muted:#8b97a6;
+    --accent:#4fd1a5; --warn:#f0b35a;
+  }
+  /* [CSS 2] Tata letak dasar: satu kolom di HP, dua kolom (video | panel) di layar >= 820px. */
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  main{max-width:960px;margin:0 auto;padding:16px;display:grid;gap:16px}
+  @media(min-width:820px){main{grid-template-columns:1.5fr 1fr;align-items:start}
+    header,footer{grid-column:1/-1}}
+  h1{font-size:20px;margin:0}
+  header p{margin:4px 0 0;color:var(--muted);font-size:13px}
+  /* [CSS 3] Area video. <video> dan <canvas> ditumpuk persis (absolute, inset 0) supaya
+     kotak wajah yang digambar di canvas jatuh tepat di atas gambar kamera.
+     .mirror mencerminkan video kamera depan agar terasa seperti cermin. */
+  .stage{position:relative;background:#000;border-radius:14px;overflow:hidden;
+    aspect-ratio:4/3;border:1px solid var(--line)}
+  video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+  video.mirror{transform:scaleX(-1)}
+  /* [CSS 4] Overlay pesan status (memuat model, error izin kamera) dan badge jumlah wajah/fps. */
+  .overlay{position:absolute;inset:0;display:grid;place-items:center;text-align:center;
+    padding:20px;background:rgba(10,12,15,.82);color:var(--text)}
+  .overlay[hidden]{display:none}
+  .overlay small{display:block;color:var(--muted);margin-top:8px}
+  .badge{position:absolute;left:10px;top:10px;background:rgba(0,0,0,.55);
+    padding:3px 8px;border-radius:999px;font-size:12px;font-variant-numeric:tabular-nums}
+  /* [CSS 5] Tombol kontrol. */
+  .controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  button{flex:1;min-width:120px;padding:11px 14px;border-radius:10px;border:1px solid var(--line);
+    background:var(--panel);color:var(--text);font:inherit;cursor:pointer}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#06281d;font-weight:600}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button[hidden]{display:none}
+  /* [CSS 6] Panel hasil: mood dominan (emoji + nama) dan bar persentase tiap ekspresi.
+     Lebar bar dianimasikan lewat transition agar pergerakannya halus. */
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+  .mood{display:flex;align-items:center;gap:14px;margin-bottom:14px}
+  .emoji{font-size:54px;line-height:1}
+  .mood b{font-size:24px;display:block}
+  .mood span{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+  .row{display:grid;grid-template-columns:78px 1fr 42px;gap:8px;align-items:center;margin:7px 0;font-size:13px}
+  .bar{height:9px;background:#0d1014;border-radius:99px;overflow:hidden}
+  .bar i{display:block;height:100%;width:0;border-radius:99px;transition:width .18s linear}
+  .row em{font-style:normal;text-align:right;color:var(--muted);font-variant-numeric:tabular-nums}
+  footer{color:var(--muted);font-size:12px}
+  .err{color:var(--warn)}
+</style>
+</head>
+<body>
+<main>
+  <!-- [HTML 1] Judul dan keterangan singkat -->
+  <header>
+    <h1>Deteksi Mood Realtime</h1>
+    <p>Deteksi wajah + klasifikasi ekspresi langsung di browser. Video tidak dikirim ke server mana pun.</p>
+  </header>
+
+  <!-- [HTML 2] Panggung kamera: video sebagai sumber gambar, canvas untuk kotak + label wajah,
+       badge statistik, overlay pesan, dan dua tombol kontrol -->
+  <section>
+    <div class="stage">
+      <video id="video" autoplay muted playsinline></video>
+      <canvas id="canvas" aria-hidden="true"></canvas>
+      <div class="badge" id="stat" hidden>0 wajah · 0 fps</div>
+      <div class="overlay" id="overlay" role="status"><div id="msg">Memuat model…</div></div>
+    </div>
+    <div class="controls">
+      <button class="primary" id="btnStart" disabled>Mulai kamera</button>
+      <button id="btnFlip" disabled>Ganti kamera</button>
+    </div>
+  </section>
+
+  <!-- [HTML 3] Panel hasil. Baris bar di dalam #bars dibuat oleh JavaScript dari daftar MOODS.
+       aria-live hanya pada nama mood supaya pembaca layar tidak membacakan persen tiap frame. -->
+  <aside class="panel">
+    <div class="mood">
+      <div class="emoji" id="emoji" aria-hidden="true">🙂</div>
+      <div><b id="moodName" aria-live="polite">—</b><span id="moodConf">Belum ada wajah terdeteksi</span></div>
+    </div>
+    <div id="bars"></div>
+  </aside>
+
+  <!-- [HTML 4] Catatan model dan batasan hasil -->
+  <footer>
+    Model: TinyFaceDetector + FaceExpressionNet (face-api.js). Hasil adalah perkiraan ekspresi wajah,
+    bukan ukuran emosi yang sebenarnya.
+  </footer>
+</main>
+
+<!-- [JS 0] Library face-api.js (berbasis TensorFlow.js) dari CDN. Versi dikunci, dan atribut
+     integrity (SRI) membuat browser menolak berkas bila isinya berubah dari yang diharapkan.
+     Jika versi diganti, hash integrity harus dihitung ulang. -->
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js"
+        integrity="sha384-M5nePoB6/w/a9JhtegEibSLGiJy/+QMZZMfvcxjWVCQW/HPwrQ7i21V/Px/8AyVA"
+        crossorigin="anonymous"></script>
+<script>
+/* ===== [JS 1] KONFIGURASI =====
+   MODEL_URL  : lokasi berkas bobot model (diunduh sekali, lalu di-cache browser).
+   MOODS      : 7 kelas keluaran FaceExpressionNet -> nama Indonesia, emoji, warna.
+                Kuncinya (happy, sad, ...) harus sama persis dengan nama dari face-api.
+   SMOOTH     : faktor penghalusan (0..1) untuk angka di panel.
+   FRAME_MS   : jarak minimum antar-inferensi (batas ~15 fps, hemat baterai).
+   NO_FACE_MS : lama wajah boleh "hilang" sebelum panel direset (mencegah kedip).
+   MAX_ERRORS : jumlah error inferensi beruntun sebelum deteksi dihentikan. */
+const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model/';
+const MOODS = {
+  happy:     {id:'Senang',   emoji:'😄', color:'#4fd1a5'},
+  neutral:   {id:'Netral',   emoji:'😐', color:'#8b97a6'},
+  sad:       {id:'Sedih',    emoji:'😢', color:'#5aa0f0'},
+  angry:     {id:'Marah',    emoji:'😠', color:'#ef6461'},
+  surprised: {id:'Terkejut', emoji:'😲', color:'#f0b35a'},
+  fearful:   {id:'Takut',    emoji:'😨', color:'#b48cf2'},
+  disgusted: {id:'Jijik',    emoji:'🤢', color:'#9bc53d'},
+};
+const KEYS = Object.keys(MOODS);
+const SMOOTH = 0.35;          // bobot EMA: makin kecil makin halus tapi makin lambat
+const FRAME_MS = 1000 / 15;
+const NO_FACE_MS = 500;
+const MAX_ERRORS = 30;
+
+
+/* ===== [JS 2] REFERENSI ELEMEN & STATE =====
+   $() pintasan getElementById. Variabel state:
+   stream   = aliran kamera aktif      running  = loop deteksi sedang jalan
+   starting = sedang menunggu izin/kamera siap
+   session  = nomor sesi kamera; naik tiap kali kamera dihentikan. Kode async yang
+              "terbangun" setelah await membandingkan nomornya dan berhenti bila sudah usang.
+   facing   = 'user' (depan) / 'environment' (belakang)     deviceId = kamera pilihan (desktop)
+   mirror   = apakah video sedang dicerminkan     cams = daftar kamera yang tersedia
+   smooth   = nilai ekspresi yang sudah dihaluskan      lastT, fps = penghitung fps
+   lastFaceT = waktu terakhir wajah terlihat      errCount = error inferensi beruntun */
+const $ = id => document.getElementById(id);
+const video = $('video'), canvas = $('canvas'), ctx = canvas.getContext('2d');
+const overlay = $('overlay'), msg = $('msg'), stat = $('stat');
+const btnStart = $('btnStart'), btnFlip = $('btnFlip');
+
+let modelsReady = false, stream = null, running = false, starting = false, session = 0;
+let facing = 'user', deviceId = null, mirror = true, cams = [];
+let smooth = null, lastT = 0, fps = 0, lastFaceT = 0, errCount = 0;
+
+
+/* ===== [JS 3] MEMBANGUN BAR EKSPRESI =====
+   Satu baris per mood, dengan id b-<kunci> (bar) dan p-<kunci> (persen)
+   supaya bisa diperbarui cepat tiap frame tanpa membuat ulang elemen. */
+$('bars').innerHTML = KEYS.map(k =>
+  `<div class="row"><span>${MOODS[k].emoji} ${MOODS[k].id}</span>
+   <div class="bar" id="r-${k}" role="progressbar" aria-label="${MOODS[k].id}"
+        aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="b-${k}" style="background:${MOODS[k].color}"></i></div>
+   <em id="p-${k}">0%</em></div>`).join('');
+
+
+/* ===== [JS 4] PESAN STATUS =====
+   Menampilkan teks di overlay (detail = baris kecil di bawahnya); isErr memberi warna peringatan.
+   Memakai textContent, bukan innerHTML, supaya teks error tidak pernah ditafsirkan sebagai HTML. */
+function say(text, detail, isErr){
+  msg.textContent = text;
+  if (detail) { const s = document.createElement('small'); s.textContent = detail; msg.appendChild(s); }
+  msg.className = isErr ? 'err' : '';
+  overlay.hidden = false;
+}
+
+
+/* ===== [JS 5] MEMUAT MODEL =====
+   Dua jaringan dimuat paralel:
+   - tinyFaceDetector  : mencari posisi wajah (kotak pembatas)
+   - faceExpressionNet : mengklasifikasi ekspresi dari potongan wajah
+   Tombol Mulai baru aktif setelah keduanya siap. Bila gagal, tombol berubah jadi "Coba lagi". */
+async function loadModels(){
+  btnStart.disabled = true;
+  if (!window.faceapi) {
+    say('Gagal memuat library face-api.js.', 'Periksa koneksi internet lalu tekan “Coba lagi”.', true);
+    btnStart.textContent = 'Coba lagi'; btnStart.disabled = false;
+    return;
+  }
+  say('Memuat model…');
+  try {
+    await Promise.all([
+      faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+      faceapi.nets.faceExpressionNet.loadFromUri(MODEL_URL),
+    ]);
+    modelsReady = true;
+    say('Model siap.', 'Tekan “Mulai kamera”.');
+    btnStart.textContent = 'Mulai kamera';
+  } catch (e) {
+    say('Gagal memuat model.', e.message, true);
+    btnStart.textContent = 'Coba lagi';
+  }
+  btnStart.disabled = false;
+}
+
+/* ===== [JS 6] MENYALAKAN KAMERA =====
+   1) Matikan stream lama (penting saat ganti kamera) - ini juga menaikkan nomor sesi.
+   2) Minta izin lewat getUserMedia - hanya tersedia di https/localhost. Tombol Mulai
+      dinonaktifkan selama menunggu agar tidak bisa diklik dua kali.
+   3) Setelah tiap await, cek nomor sesi: bila sudah berubah (pengguna menekan Hentikan,
+      tab disembunyikan, dsb.), stream yang baru didapat langsung dimatikan lagi.
+   4) Sambungkan stream ke <video>, lalu mulai loop deteksi. */
+async function startCamera(){
+  stopCamera();
+  const my = session;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    say('Browser ini tidak mengizinkan akses kamera.', 'Buka lewat https:// atau http://localhost.', true);
+    return;
+  }
+  starting = true; btnStart.disabled = true;
+  say('Menyalakan kamera…');
+
+  const size = {width:{ideal:640}, height:{ideal:480}};
+  let s;
+  try {
+    try {
+      s = await navigator.mediaDevices.getUserMedia({
+        audio:false, video: deviceId ? {deviceId:{exact:deviceId}, ...size} : {facingMode:facing, ...size}
+      });
+    } catch (e) {
+      // Kamera pilihan sudah tidak ada (dicabut): coba lagi dengan kamera bawaan
+      if (!deviceId || (e.name !== 'OverconstrainedError' && e.name !== 'NotFoundError')) throw e;
+      deviceId = null;
+      s = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:facing, ...size}});
+    }
+  } catch (e) {
+    if (my !== session) return;
+    starting = false; btnStart.disabled = false;
+    const [why, hint] =
+      e.name === 'NotAllowedError' || e.name === 'SecurityError'
+        ? ['Izin kamera ditolak.', 'Izinkan kamera di pengaturan browser lalu coba lagi.'] :
+      e.name === 'NotFoundError' || e.name === 'OverconstrainedError'
+        ? ['Kamera tidak ditemukan.', 'Pastikan kamera terpasang lalu coba lagi.'] :
+      e.name === 'NotReadableError' || e.name === 'AbortError'
+        ? ['Kamera tidak bisa diakses.', 'Tutup aplikasi lain yang sedang memakai kamera lalu coba lagi.'] :
+          ['Gagal menyalakan kamera.', e.message];
+    say(why, hint, true);
+    return;
+  }
+  if (my !== session) { s.getTracks().forEach(t => t.stop()); return; }   // sudah dibatalkan
+
+  stream = s;
+  const track = s.getVideoTracks()[0];
+  const set = track.getSettings ? track.getSettings() : {};
+  // Cermin ditentukan dari kamera yang BENAR-BENAR didapat, bukan dari yang diminta.
+  // Webcam laptop biasanya tidak melaporkan facingMode -> dianggap kamera depan.
+  mirror = set.facingMode ? set.facingMode === 'user' : (deviceId ? true : facing === 'user');
+  if (set.facingMode === 'user' || set.facingMode === 'environment') facing = set.facingMode;
+  track.addEventListener('ended', () => {            // kamera dicabut / diambil alih sistem
+    if (my === session) { stopCamera(); say('Kamera terputus.', 'Tekan “Mulai kamera” untuk mencoba lagi.', true); }
+  });
+
+  video.srcObject = s;
+  video.classList.toggle('mirror', mirror);
+  try { await video.play(); }
+  catch (e) {
+    if (my !== session) return;
+    stopCamera(); say('Gagal memutar video kamera.', e.message, true);
+    return;
+  }
+  if (my !== session) return;
+
+  // Daftar kamera (label & id baru tersedia setelah izin diberikan) untuk tombol Ganti kamera
+  try {
+    cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  } catch { cams = []; }
+  if (my !== session) return;
+  btnFlip.hidden = cams.length < 2;
+
+  syncCanvas();
+  overlay.hidden = true; stat.hidden = false;
+  btnStart.textContent = 'Hentikan'; btnStart.disabled = false; btnFlip.disabled = false;
+  starting = false; running = true;
+  smooth = null; fps = 0; errCount = 0; lastT = lastFaceT = performance.now();
+  loop(my);
+}
+
+/* Menyamakan resolusi canvas dengan video. Dipanggil saat mulai dan tiap kali ukuran video
+   berubah (mis. HP diputar), supaya kotak wajah tetap jatuh tepat di atas gambar. */
+function syncCanvas(){
+  if (!video.videoWidth) return;
+  if (canvas.width !== video.videoWidth)   canvas.width  = video.videoWidth;
+  if (canvas.height !== video.videoHeight) canvas.height = video.videoHeight;
+}
+
+/* ===== [JS 7] MEMATIKAN KAMERA =====
+   Menaikkan nomor sesi (membatalkan semua proses async yang masih berjalan), menghentikan
+   semua track (lampu kamera padam), membersihkan canvas dan panel, mengembalikan tombol. */
+function stopCamera(){
+  session++;
+  running = false; starting = false;
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  video.srcObject = null;
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  resetPanel();
+  btnStart.textContent = 'Mulai kamera'; btnStart.disabled = !modelsReady;
+  btnFlip.disabled = true; stat.hidden = true;
+}
+
+/* Ganti kamera. Di HP (kamera melaporkan facingMode) cukup bolak-balik depan/belakang.
+   Di desktop facingMode tidak berarti, jadi berpindah ke kamera berikutnya lewat deviceId. */
+function flipCamera(){
+  const set = stream?.getVideoTracks()[0]?.getSettings?.() || {};
+  if (set.facingMode === 'user' || set.facingMode === 'environment') {
+    deviceId = null;
+    facing = set.facingMode === 'user' ? 'environment' : 'user';
+  } else if (cams.length > 1) {
+    const i = cams.findIndex(c => c.deviceId === set.deviceId);
+    deviceId = cams[(i + 1) % cams.length].deviceId;
+  } else {
+    return;
+  }
+  startCamera();
+}
+
+/* ===== [JS 8] MOOD DOMINAN =====
+   Mengembalikan kunci ekspresi dengan probabilitas tertinggi. */
+function topMood(expr){ return KEYS.reduce((a,k) => expr[k] > expr[a] ? k : a, KEYS[0]); }
+
+/* ===== [JS 9] LOOP DETEKSI (inti aplikasi) =====
+   Tiap putaran:
+   a) deteksi semua wajah + ekspresinya pada frame video saat ini,
+   b) hitung fps (dirata-rata agar angkanya stabil),
+   c) gambar kotak dan label di canvas,
+   d) ambil wajah terbesar, haluskan nilainya dengan EMA:
+        baru = lama + SMOOTH * (terukur - lama)
+      lalu perbarui panel. Bila wajah hilang lebih dari NO_FACE_MS, panel direset,
+   e) jadwalkan putaran berikutnya, paling cepat FRAME_MS setelah putaran ini dimulai.
+   Parameter `my` adalah nomor sesi saat loop dimulai: bila kamera sudah dihentikan atau
+   dimulai ulang, loop lama berhenti sendiri sehingga tidak pernah ada dua loop sekaligus. */
+async function loop(my){
+  if (my !== session) return;
+  const t0 = performance.now();
+  let faces = [];
+  try {
+    if (video.readyState >= 2 && video.videoWidth) {
+      faces = await faceapi
+        .detectAllFaces(video, new faceapi.TinyFaceDetectorOptions({inputSize:224, scoreThreshold:0.5}))
+        .withFaceExpressions();
+    }
+    errCount = 0;
+  } catch (e) {
+    if (my !== session) return;
+    if (errCount === 0) console.warn(e);
+    if (++errCount >= MAX_ERRORS) {
+      stopCamera(); say('Deteksi wajah gagal.', e.message, true);
+      return;
+    }
+  }
+  if (my !== session) return;
+
+  const now = performance.now();
+  const inst = 1000 / Math.max(1, now - lastT); lastT = now;
+  fps = fps ? fps * 0.8 + inst * 0.2 : inst;
+  stat.textContent = `${faces.length} wajah · ${fps.toFixed(0)} fps`;
+
+  draw(faces);
+
+  if (faces.length) {
+    lastFaceT = now;
+    // Panel mengikuti wajah terbesar (paling dekat ke kamera)
+    const main = faces.reduce((a,f) => f.detection.box.area > a.detection.box.area ? f : a);
+    if (!smooth) smooth = Object.fromEntries(KEYS.map(k => [k, main.expressions[k]]));
+    else KEYS.forEach(k => smooth[k] += SMOOTH * (main.expressions[k] - smooth[k]));
+    renderPanel(smooth);
+  } else if (smooth && now - lastFaceT > NO_FACE_MS) {
+    resetPanel();
+  }
+
+  const next = () => requestAnimationFrame(() => loop(my));
+  const wait = FRAME_MS - (performance.now() - t0);
+  wait > 4 ? setTimeout(next, wait) : next();
+}
+
+/* ===== [JS 10] MENGGAMBAR DI CANVAS =====
+   Untuk tiap wajah: kotak berwarna sesuai mood + label 'emoji nama persen'.
+   Video kamera depan dicerminkan lewat CSS, sedangkan canvas tidak (agar teks tetap terbaca),
+   jadi koordinat x kotak dibalik manual: x' = W - x - lebar.
+   Label pindah ke bawah kotak bila tidak muat di atas, dan dijepit agar tidak keluar canvas. */
+function draw(faces){
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0,0,W,H);
+  const fs = Math.max(14, Math.round(W/36)), th = fs + 8;
+  ctx.lineWidth = Math.max(2, W/240);
+  ctx.font = `600 ${fs}px system-ui,sans-serif`;
+  ctx.textBaseline = 'bottom';
+  for (const f of faces) {
+    const b = f.detection.box, k = topMood(f.expressions), m = MOODS[k];
+    const x = mirror ? W - b.x - b.width : b.x;   // video dicerminkan lewat CSS, kotak dicerminkan manual
+    ctx.strokeStyle = m.color;
+    ctx.strokeRect(x, b.y, b.width, b.height);
+    const label = `${m.emoji} ${m.id} ${(f.expressions[k]*100).toFixed(0)}%`;
+    const tw = ctx.measureText(label).width + 12;
+    const lx = Math.max(0, Math.min(x - ctx.lineWidth/2, W - tw));
+    let ly = b.y >= th ? b.y                                   // di atas kotak
+           : b.y + b.height + th <= H ? b.y + b.height + th    // di bawah kotak
+           : b.y + th;                                         // di dalam kotak (wajah memenuhi frame)
+    ly = Math.max(th, Math.min(ly, H));
+    ctx.fillStyle = m.color; ctx.fillRect(lx, ly - th, tw, th);
+    ctx.fillStyle = '#0b0e12'; ctx.fillText(label, lx + 6, ly - 3);
+  }
+}
+
+/* ===== [JS 11] MEMPERBARUI PANEL =====
+   renderPanel: menulis emoji, nama mood, tingkat keyakinan, serta lebar dan angka ke-7 bar.
+   resetPanel : mengembalikan panel ke keadaan "belum ada wajah" (nama, warna, dan semua bar). */
+function renderPanel(e){
+  const k = topMood(e), m = MOODS[k];
+  $('emoji').textContent = m.emoji;
+  if ($('moodName').textContent !== m.id) $('moodName').textContent = m.id;   // hindari pengumuman aria-live berulang
+  $('moodName').style.color = m.color;
+  $('moodConf').textContent = `Keyakinan ${(e[k]*100).toFixed(0)}%`;
+  for (const key of KEYS) setBar(key, e[key] * 100);
+}
+function resetPanel(){
+  smooth = null;
+  $('emoji').textContent = '🙂';
+  if ($('moodName').textContent !== '—') $('moodName').textContent = '—';
+  $('moodName').style.color = '';
+  $('moodConf').textContent = 'Belum ada wajah terdeteksi';
+  for (const key of KEYS) setBar(key, 0);
+}
+function setBar(key, p){
+  $('b-'+key).style.width = p.toFixed(1) + '%';
+  $('p-'+key).textContent = p.toFixed(0) + '%';
+  $('r-'+key).setAttribute('aria-valuenow', p.toFixed(0));
+}
+
+/* ===== [JS 12] EVENT & START =====
+   - Tombol utama: Coba lagi (model belum siap) / Mulai / Hentikan.
+   - Tombol Ganti kamera.
+   - Ukuran video berubah (HP diputar) -> canvas disesuaikan.
+   - Kamera dimatikan otomatis saat tab disembunyikan (hemat baterai, privasi),
+     termasuk bila saat itu masih menunggu izin kamera.
+   - loadModels() dipanggil sekali saat halaman dibuka. */
+btnStart.onclick = () => {
+  if (!modelsReady) { window.faceapi ? loadModels() : location.reload(); return; }
+  if (running) { stopCamera(); say('Kamera dihentikan.'); }
+  else startCamera();
+};
+btnFlip.onclick = flipCamera;
+video.addEventListener('resize', syncCanvas);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && (running || starting)) { stopCamera(); say('Kamera dihentikan.'); }
+});
+
+loadModels();
+</script>
+</body>
+</html>
