@@ -4,7 +4,7 @@ Aplikasi web yang menghitung suasana hati orang satu per satu lewat kamera. Tiap
 
 Semuanya berjalan di browser. Tidak ada server, tidak ada instalasi, dan gambar kamera tidak dikirim ke mana pun.
 
-**Coba langsung:** https://umarmaajid.github.io/deteksi-mood/
+**Coba langsung:** <https://umarmaajid.github.io/deteksi-mood/>
 
 ## Cara memakai
 
@@ -19,6 +19,7 @@ Saat pertama dibuka, aplikasi mengunduh model dari internet. Kamera sudah bisa d
 ## Fitur
 
 - **Empat mood**, dengan Netral untuk wajah tanpa ekspresi yang jelas.
+- **Dua mode penghitungan**: satu per satu (bawaan), atau kelompok, yang membaca sampai 8 orang sekaligus.
 - **Pencegahan hitung ganda**: orang yang sudah dihitung di ronde yang sama ditandai "Sudah terhitung" dan tidak ditambah lagi.
 - **Petunjuk di layar**: "Mendekatlah ke kamera" bila wajah terlalu jauh, "Satu orang saja" bila ada lebih dari satu wajah dekat.
 - **Riwayat ronde** yang bisa diunduh sebagai CSV.
@@ -27,13 +28,23 @@ Saat pertama dibuka, aplikasi mengunduh model dari internet. Kamera sudah bisa d
 - **Layar penuh** untuk layar pajangan, dan layar dijaga tetap menyala selama kamera aktif.
 - **Hitungan tidak hilang** saat halaman dimuat ulang.
 
+## Mode kelompok
+
+Pilih "Mode: kelompok" di menu di bawah kamera bila beberapa orang ingin dihitung bersamaan.
+
+- Semua wajah yang cukup dekat dibaca sekaligus, paling banyak 8. Tiap orang punya kotak, label mood, dan garis progresnya sendiri.
+- Setelah terhitung, kotaknya menjadi putih dengan tanda ✓. Bila semua sudah terhitung, layar menampilkan "Silakan kelompok berikutnya".
+- Orang boleh berdiri lebih jauh daripada di mode satu per satu, tetapi tiap wajah tetap harus terlihat jelas dan tidak saling menutupi.
+- Mode ini lebih berat bagi perangkat karena gambar diperiksa lebih teliti. Bila fps di badge turun jauh, pakai resolusi lebih rendah atau kembali ke mode satu per satu.
+- Tombol "Orang berikutnya" berubah menjadi "Baca ulang semua": semua orang yang terlihat dibaca lagi, termasuk yang sudah terhitung.
+
 ## Tombol dan pintasan
 
 | Tombol | Pintasan | Guna |
-|---|---|---|
+| --- | --- | --- |
 | Mulai / Hentikan kamera | | Menyalakan atau mematikan kamera. Hitungan tetap tersimpan. |
 | Ganti kamera | | Pindah kamera depan/belakang (HP) atau ke kamera berikutnya (komputer). Hanya muncul bila ada lebih dari satu kamera. |
-| Orang berikutnya | `N` | Memaksa hitung orang yang sedang di depan kamera, melewati pengecekan "sudah terhitung". |
+| Orang berikutnya | `N` | Memaksa hitung orang yang sedang di depan kamera, melewati pengecekan "sudah terhitung". Di mode kelompok menjadi "Baca ulang semua". |
 | Batalkan terakhir | `Z` | Mengurangi hitungan terakhir. |
 | Akhiri ronde | | Menyimpan ronde ke riwayat sebelum target tercapai. |
 | Reset | | Mengosongkan ronde berjalan tanpa menyimpannya. |
@@ -68,12 +79,12 @@ cd deteksi-mood
 python -m http.server 8000
 ```
 
-Lalu buka http://localhost:8000/ di browser.
+Lalu buka <http://localhost:8000/> di browser.
 
 ## Isi repositori
 
 | Berkas | Isi |
-|---|---|
+| --- | --- |
 | `deteksi-mood.html` | Seluruh aplikasi: tampilan, kerangka, dan logika dalam satu berkas. |
 | `index.html` | Pengalih ke `deteksi-mood.html`, supaya alamat situs cukup sampai nama repo. |
 
@@ -84,13 +95,15 @@ Kode di `deteksi-mood.html` dibagi menjadi bagian bernomor (`[CSS 1]`–`[CSS 10
 Semua angka penyetel ada di bagian `[JS 1]` pada `deteksi-mood.html`. Yang paling sering perlu diubah:
 
 | Nama | Bawaan | Arti |
-|---|---|---|
+| --- | --- | --- |
 | `HOLD_MS` | 2500 | Lama satu orang dibaca sebelum dihitung (milidetik). |
 | `MIN_CLEAR` | 0.25 | Nilai minimum agar Senang, Antusias, atau Cemas dianggap jelas. Turunkan bila terlalu sering Netral. |
 | `NEUTRAL_HOLD_MS` | 5000 | Lama menunggu ekspresi muncul sebelum dihitung Netral. |
 | `MIN_FACE` | 0.15 | Ukuran wajah terkecil yang dibaca, sebagai bagian dari tinggi gambar. |
 | `SUMMARY_S` | 15 | Lama ringkasan ronde tampil (detik). |
 | `SAME_T` / `DIFF_T` | 0.55 / 0.6 | Ambang kemiripan wajah untuk "orang yang sama" dan "orang sudah berganti". |
+| `GROUP_MAX` | 8 | Paling banyak orang yang dibaca bersamaan di mode kelompok. |
+| `GROUP_MIN_FACE` | 0.09 | Ukuran wajah terkecil yang dibaca di mode kelompok. |
 
 Rumus yang mengubah tujuh ekspresi model menjadi empat mood ada di fungsi `moodScores`.
 

@@ -20,7 +20,8 @@
              [HTML 4] catatan kaki
        JS    [JS 0] library            [JS 1] pengaturan         [JS 2] elemen & state
              [JS 3] penyimpanan        [JS 4] panel samping      [JS 5] pesan di layar
-             [JS 6] suara              [JS 7] logika hitung      [JS 8] ronde & riwayat
+             [JS 6] suara              [JS 7] logika hitung      [JS 7B] mode kelompok
+             [JS 8] ronde & riwayat
              [JS 9] memuat model       [JS 10] kamera            [JS 11] loop deteksi
              [JS 12] event & start
      ===================================================================================== -->
@@ -174,6 +175,10 @@
         <option value="1280x720">1280×720 (HD)</option>
         <option value="1920x1080">1920×1080 (Full HD)</option>
       </select>
+      <select id="selMode" aria-label="Mode penghitungan" title="Mode penghitungan">
+        <option value="single">Mode: satu per satu</option>
+        <option value="group">Mode: kelompok</option>
+      </select>
       <select id="selSound" aria-label="Keluaran suara" title="Keluaran suara">
         <option value="mati">Suara: mati</option>
         <option value="nada">Suara: nada</option>
@@ -277,6 +282,14 @@ const MAX_ERRORS = 30, MAX_HISTORY = 200;
    SLOW_MS                       : bila satu inferensi berulang kali lebih lama dari ini, ukuran masukan
                                    detektor diturunkan dari 320 ke 224 agar perangkat lemah tetap lancar. */
 const IDLE_AFTER_MS = 5000, IDLE_FRAME_MS = 250, SLOW_MS = 220;
+/* Mode kelompok (beberapa orang dibaca sekaligus):
+   GROUP_MAX      : paling banyak wajah yang dibaca bersamaan.
+   GROUP_MIN_FACE : wajah terkecil yang dibaca; lebih kecil dari MIN_FACE karena kelompok berdiri lebih jauh.
+   GROUP_INPUT    : ukuran masukan detektor; lebih besar dari mode satu per satu (320) supaya wajah
+                    kecil tetap ditemukan, dengan akibat tiap deteksi lebih berat.
+   GROUP_MATCH    : seberapa jauh sebuah wajah boleh bergeser antar-gambar (dalam ukuran lebar wajah)
+                    dan masih dianggap orang yang sama. */
+const GROUP_MAX = 8, GROUP_MIN_FACE = 0.09, GROUP_INPUT = 512, GROUP_MATCH = 0.6;
 // Nama kunci di localStorage. Ganti akhiran versinya bila bentuk data yang disimpan berubah.
 const STORE_KEY = 'penghitungMood.v1';
 
@@ -317,7 +330,7 @@ function moodScores(e){
    Ganti  : lastDesc (ciri wajah orang yang baru dihitung), diffHits (berapa kali berturut-turut
             wajah di depan kamera berbeda dari lastDesc).
    Model  : modelsReady (model wajib siap), idReady (model pengenal wajah siap).
-   Lain   : sound, actx (suara) · res (resolusi) · inputSize, slow (penyesuaian perangkat lemah)
+   Lain   : sound, actx (suara) · res (resolusi) · reduced, slow (penyesuaian perangkat lemah)
             · fps, lastT, lastStatT (badge) · errCount (error beruntun) · resumeOnShow (nyalakan
             lagi saat kembali ke tab) · face, liveMood (kotak wajah yang digambar).
    $() adalah pintasan untuk document.getElementById. */
@@ -341,7 +354,10 @@ let lastDesc = null, lastDescT = 0, diffHits = 0;
 let face = null, liveMood = '';
 let summaryTimer = null;
 let hintFar = false, hintMany = false;       // petunjuk: wajah terlalu jauh / lebih dari satu orang
-let inputSize = 320, detOpts = null, slow = 0, lastStatT = 0, lastTotal = -1, resumeOnShow = false;
+let reduced = false, detOpts = null, slow = 0, lastStatT = 0, lastTotal = -1, resumeOnShow = false;
+// Mode kelompok: mode = 'single' | 'group'. tracks = orang-orang yang sedang terlihat, masing-masing
+// dibaca sendiri. batch/batchTimer = hitungan yang terjadi hampir bersamaan, disuarakan sekali saja.
+let mode = 'single', tracks = [], nextTrackId = 1, batch = [], batchTimer = null, lastGroupDescT = 0;
 
 
 /* ===== [JS 3] PENYIMPANAN =====
@@ -349,7 +365,7 @@ let inputSize = 320, detOpts = null, slow = 0, lastStatT = 0, lastTotal = -1, re
    supaya hitungan tidak hilang bila halaman dimuat ulang. */
 // save: tulis keadaan sekarang ke localStorage (dilewati diam-diam bila penyimpanan diblokir)
 function save(){
-  try { localStorage.setItem(STORE_KEY, JSON.stringify({roundSize, log, history, res, sound})); } catch {}
+  try { localStorage.setItem(STORE_KEY, JSON.stringify({roundSize, log, history, res, sound, mode})); } catch {}
 }
 // restore: baca kembali saat halaman dibuka. Tiap nilai diperiksa dulu, data rusak diabaikan.
 function restore(){
@@ -359,6 +375,7 @@ function restore(){
     if (Number.isInteger(d.roundSize) && d.roundSize >= 1 && d.roundSize <= 999) roundSize = d.roundSize;
     if (typeof d.res === 'string' && RES_OK.test(d.res)) res = d.res;
     if (['mati', 'nada', 'ucapan'].includes(d.sound)) sound = d.sound;
+    if (d.mode === 'single' || d.mode === 'group') mode = d.mode;
     if (Array.isArray(d.log)) log = d.log.filter(m => m in MOODS);
     if (Array.isArray(d.history)) history = d.history
       .filter(h => h && Number.isFinite(h.t) && h.c && KEYS.every(k => Number.isFinite(h.c[k])))
@@ -661,6 +678,112 @@ function step(det, now){
 }
 
 
+/* ===== [JS 7B] MODE KELOMPOK =====
+   Beberapa orang dibaca sekaligus. Tiap wajah yang terlihat menjadi satu "track" dengan keadaannya sendiri:
+     reading -> sedang dibaca (aturan waktunya sama dengan mode satu per satu)
+     counted -> sudah dihitung          known -> ternyata sudah dihitung sebelumnya di ronde ini
+     skip    -> hitungannya dibatalkan, tidak dibaca lagi sampai ia pergi atau "Baca ulang semua" ditekan
+   Wajah di gambar baru dicocokkan ke track lama berdasarkan posisi (stepGroup). Track yang wajahnya
+   hilang cukup lama dihapus, sehingga orang yang kembali akan dikenali lewat ciri wajahnya (findPerson). */
+function newTrack(now, forced){
+  return {id: nextTrackId++, box: null, state: 'reading', start: now, lastSeen: now,
+          samples: [], smooth: null, descs: [], mood: '', progress: 0, force: !!forced};
+}
+// stepGroup: dipanggil loop deteksi di mode kelompok. dets = [{box, scores, desc|null}], terbesar dulu.
+function stepGroup(dets, now){
+  if (phase === 'paused') return;
+  const free = new Set(tracks);
+  for (const d of dets) {
+    // Cari track terdekat yang belum dipasangkan; jaraknya diukur dalam satuan lebar wajah
+    const cx = d.box.x + d.box.width / 2, cy = d.box.y + d.box.height / 2;
+    let bt = null, bd = GROUP_MATCH;
+    for (const t of free) {
+      const dd = Math.hypot(cx - (t.box.x + t.box.width / 2), cy - (t.box.y + t.box.height / 2)) /
+                 Math.max(t.box.width, d.box.width);
+      if (dd < bd) { bd = dd; bt = t; }
+    }
+    if (bt) free.delete(bt);
+    else { if (tracks.length >= GROUP_MAX) continue; bt = newTrack(now, false); tracks.push(bt); }
+    bt.box = d.box; bt.lastSeen = now;
+    updateTrack(bt, d, now);
+    if (phase === 'paused') return;                 // target tercapai di tengah jalan: ronde selesai
+  }
+  // Track yang wajahnya hilang: pembacaan dibatalkan setelah LOST_MS, yang sudah dihitung dilupakan setelah LEAVE_MS
+  tracks = tracks.filter(t => now - t.lastSeen <= (t.state === 'reading' ? LOST_MS : LEAVE_MS));
+
+  const reading = tracks.filter(t => t.state === 'reading').length;
+  if (!tracks.length) {
+    if (hintFar) showLive('Mendekatlah ke kamera', 'Wajah masih terlalu jauh untuk dibaca.');
+    else showLive(WAIT_TEXT, 'Mode kelompok: beberapa orang bisa dibaca sekaligus.');
+  } else if (reading) {
+    showLive(`Membaca ${reading} orang…`, 'Tunjukkan perasaanmu dan tahan sebentar.');
+  } else {
+    showLive('Semua sudah terhitung ✓', 'Silakan kelompok berikutnya.');
+  }
+}
+// updateTrack: satu langkah pembacaan untuk satu orang (padanan bagian 'reading' di step())
+function updateTrack(t, d, now){
+  if (t.state !== 'reading') return;
+  if (d.desc) {
+    if (!t.force) {                                   // sudah dihitung di ronde ini?
+      const i = findPerson(d.desc);
+      if (i >= 0) { t.state = 'known'; t.mood = log[i]; return; }
+    }
+    t.descs.push(d.desc);
+  }
+  const s = d.scores;
+  t.smooth = t.smooth ? Object.fromEntries(KEYS.map(k => [k, t.smooth[k] * 0.6 + s[k] * 0.4])) : s;
+  t.samples.push({t: now, s});
+  while (t.samples.length > 1 && now - t.samples[0].t > WINDOW_MS) t.samples.shift();
+  const n = t.samples.length, elapsed = now - t.start;
+  t.mood = best(t.smooth);
+  t.progress = Math.min(1, elapsed / (t.mood === 'netral' ? NEUTRAL_HOLD_MS : HOLD_MS));
+  if (elapsed < HOLD_MS || (n < 3 && elapsed < MAX_HOLD_MS)) return;
+  // Bila pengenal wajah aktif, tunggu sampai ciri wajahnya didapat supaya hitung ganda bisa dicegah
+  if (idReady && !t.descs.length && elapsed < MAX_HOLD_MS) return;
+  const avg = Object.fromEntries(KEYS.map(k => [k, t.samples.reduce((a, x) => a + x.s[k], 0) / n]));
+  const m = best(avg);
+  if (m !== 'netral' || elapsed >= NEUTRAL_HOLD_MS) commitTrack(t, m);
+}
+// commitTrack: mencatat satu orang dari kelompok. Suaranya dikumpulkan dulu (announceBatch).
+function commitTrack(t, mood){
+  log.push(mood); people.push(meanDesc(t.descs));
+  save(); renderPanel();
+  t.state = 'counted'; t.mood = mood; t.logIdx = log.length - 1;
+  $('stage').style.setProperty('--flash', MOODS[mood].color); replay($('stage'), 'flash');
+  if (log.length >= roundSize) { clearTimeout(batchTimer); batch = []; finishRound(); return; }
+  batch.push(mood);
+  clearTimeout(batchTimer);
+  batchTimer = setTimeout(announceBatch, 500);
+}
+// announceBatch: beberapa orang yang terhitung hampir bersamaan disuarakan satu kali, tidak bertumpuk
+function announceBatch(){
+  const b = batch; batch = [];
+  if (!b.length) return;
+  if (b.length === 1) { speak(`${MOODS[b[0]].id}.`); tone(TONES[b[0]]); }
+  else { speak(`${b.length} orang terhitung.`); tone([659, 880, 1047]); }
+}
+// rereadAll: tombol "Baca ulang semua" - semua orang yang terlihat dibaca lagi tanpa cek "sudah terhitung"
+function rereadAll(){
+  const now = performance.now();
+  tracks = tracks.map(t => Object.assign(newTrack(now, true), {box: t.box}));
+}
+// clearTracks: melupakan semua orang yang sedang terlihat (ganti mode, kamera berhenti, ronde berganti)
+function clearTracks(){ tracks = []; batch = []; clearTimeout(batchTimer); }
+// setMode: berpindah antara satu per satu dan kelompok; pembacaan yang sedang berjalan dibatalkan
+function setMode(m){
+  mode = m; clearTracks();
+  face = null; reduced = false; slow = 0; detOpts = null;
+  if (phase !== 'paused') phase = 'idle';
+  const kbd = el('kbd', '', 'N');
+  $('btnNext').replaceChildren(mode === 'group' ? 'Baca ulang semua ' : 'Orang berikutnya ', kbd);
+  $('btnNext').title = mode === 'group'
+    ? 'Baca lagi semua orang yang terlihat, termasuk yang sudah terhitung (tombol N)'
+    : 'Paksa hitung orang yang sedang di depan kamera (tombol N)';
+  if (running && phase !== 'paused') showLive(WAIT_TEXT, mode === 'group' ? 'Mode kelompok: beberapa orang bisa dibaca sekaligus.' : '');
+}
+
+
 /* ===== [JS 8] RONDE & RIWAYAT =====
    finishRound : simpan ringkasan ke riwayat, kosongkan ronde, tampilkan ringkasan + hitung mundur.
    newRound    : tutup ringkasan dan mulai menghitung lagi. Riwayat tetap ada. */
@@ -672,7 +795,7 @@ function finishRound(){
   log = []; people = []; lastDesc = null;
   save(); renderHistory();
 
-  phase = 'paused'; face = null; drawFace();
+  phase = 'paused'; face = null; clearTracks(); drawFace();
   $('live').hidden = true;
   $('summaryRows').replaceChildren(...KEYS.map(k => {
     const pct = Math.round(c[k] / t * 100);
@@ -693,7 +816,7 @@ function finishRound(){
 function newRound(){
   clearInterval(summaryTimer);
   $('summary').hidden = true;
-  phase = 'idle'; face = null;
+  phase = 'idle'; face = null; clearTracks();
   renderPanel();
   if (running) showLive('Ronde baru', WAIT_TEXT + '.');
 }
@@ -702,13 +825,18 @@ function undoLast(){
   if (phase === 'paused' || !log.length) return;
   const m = log.pop(); people.pop(); lastDesc = null;
   save(); renderPanel();
+  if (mode === 'group') {
+    // Di mode kelompok orangnya tidak langsung dibaca ulang (ia masih berdiri di tempat yang sama)
+    for (const t of tracks) if (t.state === 'counted' && t.logIdx === log.length) t.state = 'skip';
+    showLive('Hitungan terakhir dibatalkan', `${MOODS[m].id} dikurangi satu.`);
+  } else
   toIdle('Hitungan terakhir dibatalkan', `${MOODS[m].id} dikurangi satu.`);
   tone([392, 330], 0.12); speak('Hitungan terakhir dibatalkan.');
 }
 // resetRound: mengosongkan ronde berjalan TANPA menyimpannya ke riwayat (minta konfirmasi dulu)
 function resetRound(){
   if (!log.length || !confirm('Hapus hitungan ronde ini tanpa menyimpannya ke riwayat?')) return;
-  log = []; people = []; lastDesc = null;
+  log = []; people = []; lastDesc = null; clearTracks();
   save(); renderPanel(); toIdle();
 }
 // downloadCsv: riwayat ronde -> berkas riwayat-mood.csv (kolom: waktu, jumlah, lalu tiap mood),
@@ -764,8 +892,11 @@ function blankCanvas(){
   c.getContext('2d').fillRect(0, 0, 160, 160);
   return c;
 }
-// getDetOpts: pengaturan detektor wajah, dibuat sekali lalu dipakai ulang (dibuat lagi bila inputSize berubah)
+// getDetOpts: pengaturan detektor wajah, dibuat sekali lalu dipakai ulang (dibuat lagi bila mode berubah
+// atau perangkat ternyata lambat). Ukuran masukan: 320 (satu per satu) atau 512 (kelompok); bila `reduced`,
+// diturunkan satu tingkat menjadi 224 atau 416. Nilainya harus kelipatan 32.
 function getDetOpts(){
+  const inputSize = (mode === 'group' ? GROUP_INPUT : 320) - (reduced ? 96 : 0);
   return detOpts ||= new faceapi.TinyFaceDetectorOptions({inputSize, scoreThreshold:0.5});
 }
 async function warmUp(){
@@ -906,7 +1037,7 @@ function stopCamera(){
   video.srcObject = null;
   wakeLock?.release().catch(() => {}); wakeLock = null;
   hush();
-  face = null; drawFace();
+  face = null; clearTracks(); drawFace();
   if (phase !== 'paused') phase = 'idle';      // pembacaan yang belum selesai dibatalkan, hitungan tetap
   $('live').hidden = true; stat.hidden = true;
   btnStart.textContent = 'Mulai kamera'; btnStart.disabled = !modelsReady;
@@ -941,9 +1072,12 @@ async function loop(my){
   let count = 0;
   try {
     if (phase !== 'paused' && video.readyState >= 2 && video.videoWidth) {
-      const wantDesc = idReady && (
-        (phase === 'reading' && descs.length < 3) ||
-        (phase === 'counted' && lastDesc && t0 - lastDescT >= 400));
+      const group = mode === 'group';
+      const wantDesc = idReady && (group
+        ? (t0 - lastGroupDescT >= 250 && tracks.some(t => t.state === 'reading' && t.descs.length < 2))
+        : ((phase === 'reading' && descs.length < 3) ||
+           (phase === 'counted' && lastDesc && t0 - lastDescT >= 400)));
+      if (wantDesc && group) lastGroupDescT = t0;
       const task = faceapi.detectAllFaces(video, getDetOpts());
       const all = wantDesc
         ? await task.withFaceLandmarks(true).withFaceExpressions().withFaceDescriptors()
@@ -951,17 +1085,23 @@ async function loop(my){
       if (my !== session) return;
       const now = performance.now();
       // Perangkat lemah: bila inferensi biasa (tanpa ciri wajah) terus-menerus lambat, kecilkan masukan detektor
-      if (!wantDesc && inputSize > 224) {
-        slow = now - t0 > SLOW_MS ? slow + 1 : Math.max(0, slow - 1);
-        if (slow >= 8) { inputSize = 224; detOpts = null; }
+      if (!wantDesc && !reduced) {
+        slow = now - t0 > SLOW_MS * (group ? 2 : 1) ? slow + 1 : Math.max(0, slow - 1);
+        if (slow >= 8) { reduced = true; detOpts = null; }
       }
       count = all.length;
-      const minH = video.videoHeight * MIN_FACE;
+      const minH = video.videoHeight * (group ? GROUP_MIN_FACE : MIN_FACE);
       const near = all.filter(d => d.detection.box.height >= minH)
                       .sort((a, b) => b.detection.box.area - a.detection.box.area);
       const big = near[0];
       hintFar = count > 0 && !big; hintMany = near.length > 1;
-      if (big) {
+      if (group) {
+        // Mode kelompok: semua wajah yang cukup dekat (paling banyak GROUP_MAX) diteruskan sekaligus
+        face = null;
+        if (big) lastSeen = now;
+        stepGroup(near.slice(0, GROUP_MAX).map(d => (
+          {box: d.detection.box, scores: moodScores(d.expressions), desc: d.descriptor || null})), now);
+      } else if (big) {
         face = big.detection.box;
         step({scores: moodScores(big.expressions), desc: big.descriptor || null}, now);
       } else {
@@ -1001,6 +1141,7 @@ async function loop(my){
 function drawFace(){
   const W = canvas.width, H = canvas.height;
   ctx.clearRect(0, 0, W, H);
+  if (mode === 'group') { drawGroup(W, H); return; }
   if (!face || (phase !== 'reading' && phase !== 'counted')) return;
   const x = mirror ? W - face.x - face.width : face.x;
   ctx.lineWidth = Math.max(3, W / 160);
@@ -1009,6 +1150,38 @@ function drawFace(){
   if (ctx.roundRect) ctx.roundRect(x, face.y, face.width, face.height, W / 40);
   else ctx.rect(x, face.y, face.width, face.height);
   ctx.stroke();
+}
+
+
+/* Mode kelompok: tiap orang punya kotak, label, dan garis progresnya sendiri.
+   Warna kotak: warna mood (sedang dibaca), putih (terhitung), abu-abu (sudah terhitung / dibatalkan).
+   Label dijepit agar tidak keluar canvas, dan pindah ke bawah kotak bila tidak muat di atas. */
+function drawGroup(W, H){
+  if (phase === 'paused') return;
+  const fs = Math.max(13, Math.round(W / 42)), th = fs + 8, lw = Math.max(3, W / 200);
+  ctx.font = `600 ${fs}px system-ui,sans-serif`;
+  ctx.textBaseline = 'bottom';
+  for (const t of tracks) {
+    const b = t.box, m = MOODS[t.mood];
+    const x = mirror ? W - b.x - b.width : b.x;
+    const color = t.state === 'reading' ? (m?.color || '#e8edf2') : t.state === 'counted' ? '#ffffff' : '#8b97a6';
+    const label = t.state === 'reading' ? (m ? `${m.emoji} ${m.id}` : '…')
+                : t.state === 'counted' ? `✓ ${m.id}`
+                : t.state === 'known'   ? '✓ Sudah terhitung' : 'Dibatalkan';
+    ctx.lineWidth = lw; ctx.strokeStyle = color;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, b.y, b.width, b.height, W / 60); else ctx.rect(x, b.y, b.width, b.height);
+    ctx.stroke();
+    if (t.state === 'reading') {                     // garis progres di tepi bawah kotak
+      ctx.fillStyle = color; ctx.fillRect(x, b.y + b.height - lw * 2, b.width * t.progress, lw * 2);
+    }
+    const tw = ctx.measureText(label).width + 12;
+    const lx = Math.max(0, Math.min(x - lw / 2, W - tw));
+    let ly = b.y >= th ? b.y : b.y + b.height + th <= H ? b.y + b.height + th : b.y + th;
+    ly = Math.max(th, Math.min(ly, H));
+    ctx.fillStyle = color; ctx.fillRect(lx, ly - th, tw, th);
+    ctx.fillStyle = '#0b0e12'; ctx.fillText(label, lx + 6, ly - 3);
+  }
 }
 
 
@@ -1055,7 +1228,15 @@ $('selRes').onchange = e => {
   if (running || starting) startCamera();
 };
 // Paksa hitung orang yang sedang di depan kamera (melewati pengecekan "sudah terhitung")
-$('btnNext').onclick = () => { if (running && phase !== 'paused') startReading(performance.now(), true); };
+$('btnNext').onclick = () => {
+  if (!running || phase === 'paused') return;
+  if (mode === 'group') rereadAll(); else startReading(performance.now(), true);
+};
+// Ganti mode penghitungan: disimpan; hitungan ronde tetap, hanya pembacaan yang sedang berjalan dibatalkan
+$('selMode').onchange = e => {
+  if (e.target.value !== 'single' && e.target.value !== 'group') return;
+  setMode(e.target.value); save();
+};
 $('btnUndo').onclick = undoLast;
 $('btnFinish').onclick = finishRound;
 $('btnReset').onclick = resetRound;
@@ -1089,6 +1270,7 @@ restore();
 $('roundSize').value = roundSize;
 $('selRes').value = res;
 $('selSound').value = sound;
+$('selMode').value = mode; setMode(mode);
 renderPanel(); renderHistory();
 if (log.length >= roundSize) finishRound();
 loadModels();
