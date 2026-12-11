@@ -58,7 +58,9 @@
     background:var(--panel);color:var(--text);font:inherit;cursor:pointer}
   button.primary{background:var(--accent);border-color:var(--accent);color:#06281d;font-weight:600}
   button:disabled{opacity:.45;cursor:not-allowed}
-  button:focus-visible,input:focus-visible{outline:3px solid var(--warn);outline-offset:2px}
+  select{flex:1;min-width:150px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);
+    background:var(--panel);color:var(--text);font:inherit;cursor:pointer}
+  button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--warn);outline-offset:2px}
   .overlay button{flex:none}
 
   /* [CSS 7] Panel samping: jumlah orang, progres ronde, bar tiap mood, tombol, riwayat. */
@@ -95,7 +97,7 @@
   <!-- [HTML 2] Panggung kamera: video, canvas kotak wajah, badge statistik, tulisan besar,
        lapisan pesan, dan lapisan ringkasan ronde -->
   <section>
-    <div class="stage">
+    <div class="stage" id="stage">
       <video id="video" autoplay muted playsinline></video>
       <canvas id="canvas" aria-hidden="true"></canvas>
       <div class="badge" id="stat" hidden>0 wajah · 0 fps</div>
@@ -118,6 +120,11 @@
     <div class="controls">
       <button class="primary" id="btnStart" disabled>Mulai kamera</button>
       <button id="btnFlip" disabled>Ganti kamera</button>
+      <select id="selRes" aria-label="Resolusi kamera" title="Resolusi kamera">
+        <option value="640x480">640×480 (ringan)</option>
+        <option value="1280x720">1280×720 (HD)</option>
+        <option value="1920x1080">1920×1080 (Full HD)</option>
+      </select>
     </div>
   </section>
 
@@ -234,6 +241,8 @@ const btnStart = $('btnStart'), btnFlip = $('btnFlip');
 let modelsReady = false, idReady = false;
 let stream = null, running = false, starting = false, session = 0;
 let facing = 'user', deviceId = null, mirror = true, cams = [], wakeLock = null;
+let res = '640x480';             // resolusi kamera yang DIMINTA; kamera boleh memberi yang terdekat
+const RES_OK = /^(640x480|1280x720|1920x1080)$/;
 let lastT = 0, fps = 0, errCount = 0;
 
 let phase = 'idle', roundSize = 50, log = [], people = [], history = [];
@@ -247,13 +256,14 @@ let summaryTimer = null;
    Hanya angka yang disimpan (ukuran ronde, daftar mood ronde berjalan, riwayat ronde),
    supaya hitungan tidak hilang bila halaman dimuat ulang. */
 function save(){
-  try { localStorage.setItem(STORE_KEY, JSON.stringify({roundSize, log, history})); } catch {}
+  try { localStorage.setItem(STORE_KEY, JSON.stringify({roundSize, log, history, res})); } catch {}
 }
 function restore(){
   try {
     const d = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
     if (!d) return;
     if (Number.isInteger(d.roundSize) && d.roundSize >= 1 && d.roundSize <= 999) roundSize = d.roundSize;
+    if (typeof d.res === 'string' && RES_OK.test(d.res)) res = d.res;
     if (Array.isArray(d.log)) log = d.log.filter(m => m in MOODS);
     if (Array.isArray(d.history)) history = d.history
       .filter(h => h && Number.isFinite(h.t) && h.c && KEYS.every(k => Number.isFinite(h.c[k])))
@@ -537,7 +547,8 @@ async function startCamera(){
   starting = true; btnStart.disabled = true;
   say('Menyalakan kamera…', 'Izinkan akses kamera bila browser bertanya.');
 
-  const size = {width:{ideal:640}, height:{ideal:480}};
+  const [rw, rh] = res.split('x').map(Number);
+  const size = {width:{ideal:rw}, height:{ideal:rh}};
   let s;
   try {
     try {
@@ -611,6 +622,8 @@ function syncCanvas(){
   if (!video.videoWidth) return;
   if (canvas.width !== video.videoWidth)   canvas.width  = video.videoWidth;
   if (canvas.height !== video.videoHeight) canvas.height = video.videoHeight;
+  // Panggung mengikuti bentuk gambar yang benar-benar diberikan kamera (4:3, 16:9, atau tegak di HP)
+  $('stage').style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
 }
 
 function stopCamera(){
@@ -689,7 +702,7 @@ async function loop(my){
   const now = performance.now();
   const inst = 1000 / Math.max(1, now - lastT); lastT = now;
   fps = fps ? fps * 0.8 + inst * 0.2 : inst;
-  stat.textContent = `${count} wajah · ${fps.toFixed(0)} fps`;
+  stat.textContent = `${count} wajah · ${fps.toFixed(0)} fps · ${video.videoWidth}×${video.videoHeight}`;
   drawFace();
 
   const next = () => requestAnimationFrame(() => loop(my));
@@ -720,6 +733,12 @@ btnStart.onclick = () => {
   else startCamera();
 };
 btnFlip.onclick = flipCamera;
+// Ganti resolusi: disimpan, dan bila kamera sedang menyala langsung dinyalakan ulang
+$('selRes').onchange = e => {
+  if (!RES_OK.test(e.target.value)) return;
+  res = e.target.value; save();
+  if (running || starting) startCamera();
+};
 // Paksa hitung orang yang sedang di depan kamera (melewati pengecekan "sudah terhitung")
 $('btnNext').onclick = () => { if (running && phase !== 'paused') startReading(performance.now(), true); };
 $('btnUndo').onclick = undoLast;
@@ -745,6 +764,7 @@ document.addEventListener('visibilitychange', () => {
 
 restore();
 $('roundSize').value = roundSize;
+$('selRes').value = res;
 renderPanel(); renderHistory();
 if (log.length >= roundSize) finishRound();
 loadModels();
