@@ -3,74 +3,117 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Deteksi Mood Realtime</title>
+<title>Penghitung Mood</title>
 <style>
   /* [CSS 1] Variabel warna tema. Ubah di sini untuk mengganti seluruh palet. */
   :root{
     --bg:#0f1216; --panel:#181d24; --line:#2a323d; --text:#e8edf2; --muted:#8b97a6;
-    --accent:#4fd1a5; --warn:#f0b35a;
+    --accent:#4fd1a5; --warn:#f0b35a; --track:#0d1014;
+    color-scheme:dark;
   }
-  /* [CSS 2] Tata letak dasar: satu kolom di HP, dua kolom (video | panel) di layar >= 820px. */
+  /* [CSS 2] Tata letak dasar: satu kolom di HP, dua kolom (kamera | panel) di layar >= 860px. */
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--text);
     font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-  main{max-width:960px;margin:0 auto;padding:16px;display:grid;gap:16px}
-  @media(min-width:820px){main{grid-template-columns:1.5fr 1fr;align-items:start}
+  main{max-width:1100px;margin:0 auto;padding:16px;display:grid;gap:16px}
+  @media(min-width:860px){main{grid-template-columns:1.7fr 1fr;align-items:start}
     header,footer{grid-column:1/-1}}
   h1{font-size:20px;margin:0}
+  h2{font-size:14px;margin:0 0 6px}
   header p{margin:4px 0 0;color:var(--muted);font-size:13px}
-  /* [CSS 3] Area video. <video> dan <canvas> ditumpuk persis (absolute, inset 0) supaya
-     kotak wajah yang digambar di canvas jatuh tepat di atas gambar kamera.
-     .mirror mencerminkan video kamera depan agar terasa seperti cermin. */
+  [hidden]{display:none !important}
+
+  /* [CSS 3] Panggung kamera. <video> dan <canvas> ditumpuk persis supaya kotak wajah
+     jatuh tepat di atas gambar. .mirror mencerminkan kamera depan seperti cermin. */
   .stage{position:relative;background:#000;border-radius:14px;overflow:hidden;
     aspect-ratio:4/3;border:1px solid var(--line)}
   video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
   video.mirror{transform:scaleX(-1)}
-  /* [CSS 4] Overlay pesan status (memuat model, error izin kamera) dan badge jumlah wajah/fps. */
-  .overlay{position:absolute;inset:0;display:grid;place-items:center;text-align:center;
-    padding:20px;background:rgba(10,12,15,.82);color:var(--text)}
-  .overlay[hidden]{display:none}
-  .overlay small{display:block;color:var(--muted);margin-top:8px}
   .badge{position:absolute;left:10px;top:10px;background:rgba(0,0,0,.55);
     padding:3px 8px;border-radius:999px;font-size:12px;font-variant-numeric:tabular-nums}
-  /* [CSS 5] Tombol kontrol. */
+
+  /* [CSS 4] Tulisan besar di atas kamera: mood yang sedang dibaca, petunjuk, dan meter waktu baca. */
+  .live{position:absolute;left:12px;right:12px;bottom:12px;display:flex;flex-direction:column;
+    gap:6px;align-items:flex-start;pointer-events:none}
+  .word{font-size:clamp(1.3rem,3.4vw,2.4rem);font-weight:700;line-height:1.15;padding:6px 14px;
+    border-radius:12px;background:rgba(10,12,15,.78);border-left:8px solid var(--muted)}
+  .sub{font-size:clamp(.85rem,1.5vw,1.05rem);padding:4px 12px;border-radius:10px;background:rgba(10,12,15,.78)}
+  .meter{width:min(320px,60%);height:8px;border-radius:8px;background:rgba(255,255,255,.22);overflow:hidden}
+  .meter i{display:block;height:100%;width:0;background:var(--text)}
+
+  /* [CSS 5] Lapisan penutup: pesan status (memuat model, error kamera) dan ringkasan ronde. */
+  .overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    gap:10px;text-align:center;padding:20px;background:rgba(10,12,15,.86)}
+  .overlay small{display:block;color:var(--muted);margin-top:8px}
+  .overlay h2{font-size:clamp(1.2rem,3vw,1.8rem);margin:0}
+  .overlay p{margin:0;color:var(--muted)}
+  .sumrows{width:min(380px,92%);display:grid;gap:8px;margin:4px 0}
+  .sumrow{display:grid;grid-template-columns:100px 1fr 76px;gap:8px;align-items:center;text-align:left}
+  .sumrow b{text-align:right;font-variant-numeric:tabular-nums}
+  .err{color:var(--warn)}
+
+  /* [CSS 6] Tombol. */
   .controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
-  button{flex:1;min-width:120px;padding:11px 14px;border-radius:10px;border:1px solid var(--line);
+  button{flex:1;min-width:120px;padding:10px 14px;border-radius:10px;border:1px solid var(--line);
     background:var(--panel);color:var(--text);font:inherit;cursor:pointer}
   button.primary{background:var(--accent);border-color:var(--accent);color:#06281d;font-weight:600}
   button:disabled{opacity:.45;cursor:not-allowed}
-  button[hidden]{display:none}
-  /* [CSS 6] Panel hasil: mood dominan (emoji + nama) dan bar persentase tiap ekspresi.
-     Lebar bar dianimasikan lewat transition agar pergerakannya halus. */
-  .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
-  .mood{display:flex;align-items:center;gap:14px;margin-bottom:14px}
-  .emoji{font-size:54px;line-height:1}
-  .mood b{font-size:24px;display:block}
-  .mood span{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
-  .row{display:grid;grid-template-columns:78px 1fr 42px;gap:8px;align-items:center;margin:7px 0;font-size:13px}
-  .bar{height:9px;background:#0d1014;border-radius:99px;overflow:hidden}
-  .bar i{display:block;height:100%;width:0;border-radius:99px;transition:width .18s linear}
-  .row em{font-style:normal;text-align:right;color:var(--muted);font-variant-numeric:tabular-nums}
+  button:focus-visible,input:focus-visible{outline:3px solid var(--warn);outline-offset:2px}
+  .overlay button{flex:none}
+
+  /* [CSS 7] Panel samping: jumlah orang, progres ronde, bar tiap mood, tombol, riwayat. */
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;
+    display:grid;gap:14px}
+  .count{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+  .count b{font-size:2.4rem;line-height:1;font-variant-numeric:tabular-nums}
+  .count label{color:var(--muted)}
+  .count input{width:64px;padding:4px 6px;border-radius:8px;border:1px solid var(--line);
+    background:var(--track);color:var(--text);font:inherit;text-align:center}
+  .track{height:12px;background:var(--track);border-radius:99px;overflow:hidden}
+  .track i{display:block;height:100%;width:0;border-radius:99px;transition:width .3s}
+  .progress{height:6px;margin-top:8px}
+  .progress i{background:var(--text)}
+  .row{display:grid;grid-template-columns:104px 1fr 34px;gap:8px;align-items:center;margin:8px 0}
+  .row b{text-align:right;font-variant-numeric:tabular-nums}
+  .actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .actions button{min-width:0}
+  .history ul{list-style:none;margin:0 0 8px;padding:0;font-size:13px;color:var(--muted)}
+  .history li{padding:4px 0;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+  .note{margin:0;color:var(--muted);font-size:12px;line-height:1.4}
   footer{color:var(--muted);font-size:12px}
-  .err{color:var(--warn)}
+  @media (prefers-reduced-motion:reduce){*{transition:none !important}}
 </style>
 </head>
 <body>
 <main>
   <!-- [HTML 1] Judul dan keterangan singkat -->
   <header>
-    <h1>Deteksi Mood Realtime</h1>
-    <p>Deteksi wajah + klasifikasi ekspresi langsung di browser. Video tidak dikirim ke server mana pun.</p>
+    <h1>Penghitung Mood</h1>
+    <p>Bagaimana perasaan semua orang hari ini? Berdiri di depan kamera satu per satu, tiap orang dihitung sekali.</p>
   </header>
 
-  <!-- [HTML 2] Panggung kamera: video sebagai sumber gambar, canvas untuk kotak + label wajah,
-       badge statistik, overlay pesan, dan dua tombol kontrol -->
+  <!-- [HTML 2] Panggung kamera: video, canvas kotak wajah, badge statistik, tulisan besar,
+       lapisan pesan, dan lapisan ringkasan ronde -->
   <section>
     <div class="stage">
       <video id="video" autoplay muted playsinline></video>
       <canvas id="canvas" aria-hidden="true"></canvas>
       <div class="badge" id="stat" hidden>0 wajah · 0 fps</div>
+
+      <div class="live" id="live" hidden>
+        <div class="word" id="word" aria-live="polite"></div>
+        <div class="sub" id="sub"></div>
+        <div class="meter" id="meter" hidden><i id="meterFill"></i></div>
+      </div>
+
       <div class="overlay" id="overlay" role="status"><div id="msg">Memuat model…</div></div>
+
+      <div class="overlay" id="summary" hidden>
+        <h2>Ronde selesai</h2>
+        <div class="sumrows" id="summaryRows"></div>
+        <p id="summaryNote"></p>
+        <button class="primary" id="btnNewRound">Mulai ronde baru</button>
+      </div>
     </div>
     <div class="controls">
       <button class="primary" id="btnStart" disabled>Mulai kamera</button>
@@ -78,20 +121,43 @@
     </div>
   </section>
 
-  <!-- [HTML 3] Panel hasil. Baris bar di dalam #bars dibuat oleh JavaScript dari daftar MOODS.
-       aria-live hanya pada nama mood supaya pembaca layar tidak membacakan persen tiap frame. -->
+  <!-- [HTML 3] Panel samping. Baris bar di dalam #chart dibuat oleh JavaScript dari daftar MOODS. -->
   <aside class="panel">
-    <div class="mood">
-      <div class="emoji" id="emoji" aria-hidden="true">🙂</div>
-      <div><b id="moodName" aria-live="polite">—</b><span id="moodConf">Belum ada wajah terdeteksi</span></div>
+    <div>
+      <div class="count">
+        <b id="total">0</b>
+        <label for="roundSize">orang, dari target</label>
+        <input id="roundSize" type="number" min="1" max="999" value="50" inputmode="numeric">
+      </div>
+      <div class="track progress"><i id="progressFill"></i></div>
     </div>
-    <div id="bars"></div>
+
+    <div id="chart" aria-label="Jumlah orang per mood"></div>
+
+    <div class="actions">
+      <button id="btnNext" disabled title="Paksa hitung orang yang sedang di depan kamera">Orang berikutnya</button>
+      <button id="btnUndo" disabled>Batalkan terakhir</button>
+      <button id="btnFinish" disabled title="Simpan ronde ini ke riwayat dan tampilkan ringkasan">Akhiri ronde</button>
+      <button id="btnReset" disabled title="Hapus hitungan ronde ini tanpa menyimpan">Reset</button>
+    </div>
+
+    <div class="history">
+      <h2>Riwayat ronde</h2>
+      <ul id="historyList"></ul>
+      <div class="actions">
+        <button id="btnCsv" disabled>Unduh CSV</button>
+        <button id="btnClear" disabled>Hapus riwayat</button>
+      </div>
+    </div>
+
+    <p class="note" id="privacy">Diproses di perangkat ini. Foto dan video tidak disimpan maupun dikirim ke mana pun.
+      Yang disimpan di browser hanya angka hitungan.</p>
   </aside>
 
   <!-- [HTML 4] Catatan model dan batasan hasil -->
   <footer>
-    Model: TinyFaceDetector + FaceExpressionNet (face-api.js). Hasil adalah perkiraan ekspresi wajah,
-    bukan ukuran emosi yang sebenarnya.
+    Model: TinyFaceDetector + FaceExpressionNet (face-api.js). Hasil adalah perkiraan dari ekspresi wajah sesaat,
+    bukan ukuran emosi atau kondisi seseorang yang sebenarnya.
   </footer>
 </main>
 
@@ -102,77 +168,308 @@
         integrity="sha384-M5nePoB6/w/a9JhtegEibSLGiJy/+QMZZMfvcxjWVCQW/HPwrQ7i21V/Px/8AyVA"
         crossorigin="anonymous"></script>
 <script>
-/* ===== [JS 1] KONFIGURASI =====
-   MODEL_URL  : lokasi berkas bobot model (diunduh sekali, lalu di-cache browser).
-   MOODS      : 7 kelas keluaran FaceExpressionNet -> nama Indonesia, emoji, warna.
-                Kuncinya (happy, sad, ...) harus sama persis dengan nama dari face-api.
-   SMOOTH     : faktor penghalusan (0..1) untuk angka di panel.
-   FRAME_MS   : jarak minimum antar-inferensi (batas ~15 fps, hemat baterai).
-   NO_FACE_MS : lama wajah boleh "hilang" sebelum panel direset (mencegah kedip).
-   MAX_ERRORS : jumlah error inferensi beruntun sebelum deteksi dihentikan. */
+(() => {
+/* ===== [JS 1] PENGATURAN YANG BOLEH DIUBAH =====
+   HOLD_MS      : lama satu orang dibaca sebelum dihitung.
+   MAX_HOLD_MS  : batas tunggu bila pembacaan belum cukup (perangkat sangat lambat).
+   LOST_MS      : wajah hilang selama ini saat dibaca = pembacaan dibatalkan.
+   LEAVE_MS     : wajah hilang selama ini setelah dihitung = siap untuk orang berikutnya.
+   SUMMARY_S    : lama ringkasan ronde tampil sebelum ronde baru dimulai otomatis.
+   MIN_FACE     : wajah terkecil yang dibaca (bagian dari tinggi gambar) - orang jauh di belakang diabaikan.
+   FRAME_MS     : jarak minimum antar-inferensi (~10 kali per detik, hemat baterai).
+   SAME_T/DIFF_T: ambang jarak ciri wajah. Di bawah SAME_T = orang yang sama (sudah dihitung),
+                  di atas DIFF_T = orang lain sudah menggantikan orang yang baru dihitung.
+   MAX_ERRORS   : jumlah error inferensi beruntun sebelum kamera dihentikan dengan pesan.
+   MAX_HISTORY  : jumlah ronde yang disimpan di riwayat. */
 const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model/';
+const HOLD_MS = 2500, MAX_HOLD_MS = 6000, LOST_MS = 800, LEAVE_MS = 1500;
+const SUMMARY_S = 15, MIN_FACE = 0.15, FRAME_MS = 100;
+const SAME_T = 0.55, DIFF_T = 0.6;
+const MAX_ERRORS = 30, MAX_HISTORY = 200;
+const STORE_KEY = 'penghitungMood.v1';
+
+/* Empat mood yang dihitung. "Netral" ada supaya wajah tanpa ekspresi tidak dipaksa
+   masuk ke mood lain. */
 const MOODS = {
-  happy:     {id:'Senang',   emoji:'😄', color:'#4fd1a5'},
-  neutral:   {id:'Netral',   emoji:'😐', color:'#8b97a6'},
-  sad:       {id:'Sedih',    emoji:'😢', color:'#5aa0f0'},
-  angry:     {id:'Marah',    emoji:'😠', color:'#ef6461'},
-  surprised: {id:'Terkejut', emoji:'😲', color:'#f0b35a'},
-  fearful:   {id:'Takut',    emoji:'😨', color:'#b48cf2'},
-  disgusted: {id:'Jijik',    emoji:'🤢', color:'#9bc53d'},
+  senang:   {id:'Senang',   emoji:'😄', color:'#f5c542'},
+  antusias: {id:'Antusias', emoji:'🤩', color:'#ff7a59'},
+  cemas:    {id:'Cemas',    emoji:'😟', color:'#9a8cff'},
+  netral:   {id:'Netral',   emoji:'😐', color:'#8b97a6'},
 };
 const KEYS = Object.keys(MOODS);
-const SMOOTH = 0.35;          // bobot EMA: makin kecil makin halus tapi makin lambat
-const FRAME_MS = 1000 / 15;
-const NO_FACE_MS = 500;
-const MAX_ERRORS = 30;
+
+/* Cara 7 ekspresi keluaran model diubah menjadi 4 mood.
+   Ubah angka-angkanya bila ada mood yang terlalu sering / terlalu jarang muncul. */
+function moodScores(e){
+  return {
+    senang:   e.happy * (1 - e.surprised),                 // senyum tanpa terkejut
+    antusias: e.surprised + 0.5 * e.happy,                 // mata lebar, senyum terbuka
+    cemas:    e.fearful + 0.5 * e.sad + 0.25 * e.angry,    // khawatir, tegang, gelisah
+    netral:   e.neutral,                                   // tanpa ekspresi jelas
+  };
+}
 
 
 /* ===== [JS 2] REFERENSI ELEMEN & STATE =====
-   $() pintasan getElementById. Variabel state:
-   stream   = aliran kamera aktif      running  = loop deteksi sedang jalan
-   starting = sedang menunggu izin/kamera siap
-   session  = nomor sesi kamera; naik tiap kali kamera dihentikan. Kode async yang
-              "terbangun" setelah await membandingkan nomornya dan berhenti bila sudah usang.
-   facing   = 'user' (depan) / 'environment' (belakang)     deviceId = kamera pilihan (desktop)
-   mirror   = apakah video sedang dicerminkan     cams = daftar kamera yang tersedia
-   smooth   = nilai ekspresi yang sudah dihaluskan      lastT, fps = penghitung fps
-   lastFaceT = waktu terakhir wajah terlihat      errCount = error inferensi beruntun */
+   Kamera : stream, running, starting, session (nomor sesi; kode async yang "terbangun"
+            setelah await berhenti bila nomornya sudah usang), facing, deviceId, mirror, cams.
+   Hitung : phase = 'idle' (menunggu orang) | 'reading' (sedang membaca) |
+                    'counted' (sudah dihitung, menunggu ganti orang) | 'paused' (ringkasan tampil).
+            log    = daftar mood orang yang sudah dihitung di ronde ini (urut waktu).
+            people = ciri wajah tiap orang di log (hanya di memori, tidak pernah disimpan).
+            history= ringkasan ronde-ronde yang sudah selesai. */
 const $ = id => document.getElementById(id);
 const video = $('video'), canvas = $('canvas'), ctx = canvas.getContext('2d');
 const overlay = $('overlay'), msg = $('msg'), stat = $('stat');
 const btnStart = $('btnStart'), btnFlip = $('btnFlip');
 
-let modelsReady = false, stream = null, running = false, starting = false, session = 0;
-let facing = 'user', deviceId = null, mirror = true, cams = [];
-let smooth = null, lastT = 0, fps = 0, lastFaceT = 0, errCount = 0;
+let modelsReady = false, idReady = false;
+let stream = null, running = false, starting = false, session = 0;
+let facing = 'user', deviceId = null, mirror = true, cams = [], wakeLock = null;
+let lastT = 0, fps = 0, errCount = 0;
+
+let phase = 'idle', roundSize = 50, log = [], people = [], history = [];
+let readStart = 0, lastSeen = 0, sum = null, n = 0, smooth = null, descs = [], force = false;
+let lastDesc = null, lastDescT = 0, diffHits = 0;
+let face = null, liveMood = '';
+let summaryTimer = null;
 
 
-/* ===== [JS 3] MEMBANGUN BAR EKSPRESI =====
-   Satu baris per mood, dengan id b-<kunci> (bar) dan p-<kunci> (persen)
-   supaya bisa diperbarui cepat tiap frame tanpa membuat ulang elemen. */
-$('bars').innerHTML = KEYS.map(k =>
-  `<div class="row"><span>${MOODS[k].emoji} ${MOODS[k].id}</span>
-   <div class="bar" id="r-${k}" role="progressbar" aria-label="${MOODS[k].id}"
-        aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="b-${k}" style="background:${MOODS[k].color}"></i></div>
-   <em id="p-${k}">0%</em></div>`).join('');
-
-
-/* ===== [JS 4] PESAN STATUS =====
-   Menampilkan teks di overlay (detail = baris kecil di bawahnya); isErr memberi warna peringatan.
-   Memakai textContent, bukan innerHTML, supaya teks error tidak pernah ditafsirkan sebagai HTML. */
-function say(text, detail, isErr){
-  msg.textContent = text;
-  if (detail) { const s = document.createElement('small'); s.textContent = detail; msg.appendChild(s); }
-  msg.className = isErr ? 'err' : '';
-  overlay.hidden = false;
+/* ===== [JS 3] PENYIMPANAN =====
+   Hanya angka yang disimpan (ukuran ronde, daftar mood ronde berjalan, riwayat ronde),
+   supaya hitungan tidak hilang bila halaman dimuat ulang. */
+function save(){
+  try { localStorage.setItem(STORE_KEY, JSON.stringify({roundSize, log, history})); } catch {}
+}
+function restore(){
+  try {
+    const d = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+    if (!d) return;
+    if (Number.isInteger(d.roundSize) && d.roundSize >= 1 && d.roundSize <= 999) roundSize = d.roundSize;
+    if (Array.isArray(d.log)) log = d.log.filter(m => m in MOODS);
+    if (Array.isArray(d.history)) history = d.history
+      .filter(h => h && Number.isFinite(h.t) && h.c && KEYS.every(k => Number.isFinite(h.c[k])))
+      .slice(0, MAX_HISTORY);
+  } catch {}
+  people = log.map(() => null);     // ciri wajah tidak disimpan, jadi kosong setelah muat ulang
+}
+function tally(list){
+  const c = Object.fromEntries(KEYS.map(k => [k, 0]));
+  for (const m of list) c[m]++;
+  return c;
 }
 
 
-/* ===== [JS 5] MEMUAT MODEL =====
-   Dua jaringan dimuat paralel:
-   - tinyFaceDetector  : mencari posisi wajah (kotak pembatas)
-   - faceExpressionNet : mengklasifikasi ekspresi dari potongan wajah
-   Tombol Mulai baru aktif setelah keduanya siap. Bila gagal, tombol berubah jadi "Coba lagi". */
+/* ===== [JS 4] PANEL SAMPING ===== */
+function el(tag, cls, text){
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+// Satu baris bar: label | bar berwarna | angka. Dipakai di panel dan di ringkasan ronde.
+function barRow(cls, k, value, pct, text){
+  const row = el('div', cls);
+  const t = el('span', 'track'), fill = el('i');
+  fill.style.background = MOODS[k].color; fill.style.width = pct + '%';
+  t.appendChild(fill);
+  row.append(el('span', '', `${MOODS[k].emoji} ${MOODS[k].id}`), t, el('b', '', text ?? value));
+  return row;
+}
+function renderPanel(){
+  const c = tally(log), t = log.length;
+  $('total').textContent = t;
+  $('progressFill').style.width = Math.min(100, t / roundSize * 100) + '%';
+  const scale = Math.max(5, ...KEYS.map(k => c[k]));
+  $('chart').replaceChildren(...KEYS.map(k => barRow('row', k, c[k], c[k] / scale * 100)));
+  renderButtons();
+}
+function renderButtons(){
+  const paused = phase === 'paused';
+  $('btnNext').disabled   = !running || paused;
+  $('btnUndo').disabled   = paused || !log.length;
+  $('btnFinish').disabled = paused || !log.length;
+  $('btnReset').disabled  = paused || !log.length;
+  $('btnCsv').disabled = $('btnClear').disabled = !history.length;
+}
+function renderHistory(){
+  const fmt = new Intl.DateTimeFormat('id-ID', {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'});
+  const items = history.slice(0, 5).map(h => el('li', '',
+    `${fmt.format(new Date(h.t))} · ${h.n} orang · ` + KEYS.map(k => `${MOODS[k].emoji} ${h.c[k]}`).join('  ')));
+  if (!items.length) items.push(el('li', '', 'Belum ada ronde yang selesai.'));
+  if (history.length > 5) items.push(el('li', '', `…dan ${history.length - 5} ronde lain (ada di CSV).`));
+  $('historyList').replaceChildren(...items);
+  renderButtons();
+}
+
+
+/* ===== [JS 5] PESAN =====
+   say()      : lapisan penutup untuk status kamera/model (detail = baris kecil; isErr = warna peringatan).
+   showLive() : tulisan besar di atas kamera; progress (0..1) menampilkan meter waktu baca.
+   Semuanya memakai textContent supaya teks error tidak pernah ditafsirkan sebagai HTML. */
+function say(text, detail, isErr){
+  msg.textContent = text;
+  if (detail) msg.appendChild(el('small', '', detail));
+  msg.className = isErr ? 'err' : '';
+  overlay.hidden = false;
+}
+function showLive(word, sub, mood, progress){
+  const w = $('word');
+  if (w.textContent !== word) w.textContent = word;          // hindari pengumuman aria-live berulang
+  w.style.borderLeftColor = mood ? MOODS[mood].color : '';
+  $('sub').textContent = sub || ''; $('sub').hidden = !sub;
+  $('meter').hidden = progress == null;
+  if (progress != null) $('meterFill').style.width = Math.round(progress * 100) + '%';
+  $('live').hidden = false;
+}
+const WAIT_TEXT = 'Silakan berdiri di depan kamera';
+
+
+/* ===== [JS 6] LOGIKA PENGHITUNGAN =====
+   idle    -> ada wajah -> reading
+   reading -> dibaca HOLD_MS, nilai dirata-rata -> commit() -> counted
+              (bila ciri wajahnya cocok dengan orang yang sudah dihitung, langsung ke counted tanpa menambah)
+   counted -> wajah pergi LEAVE_MS -> idle, ATAU wajah berganti orang -> reading */
+function best(s){ return KEYS.reduce((a,k) => s[k] > s[a] ? k : a, KEYS[0]); }
+function dist(a, b){ let s = 0; for (let i = 0; i < a.length; i++) { const d = a[i] - b[i]; s += d * d; } return Math.sqrt(s); }
+function meanDesc(list){
+  if (!list.length) return null;
+  const m = new Float32Array(list[0].length);
+  for (const d of list) for (let i = 0; i < m.length; i++) m[i] += d[i] / list.length;
+  return m;
+}
+function findPerson(desc){
+  let bi = -1, bd = SAME_T;
+  people.forEach((p, i) => { if (p) { const d = dist(p, desc); if (d < bd) { bd = d; bi = i; } } });
+  return bi;
+}
+
+function startReading(now, forced){
+  phase = 'reading'; readStart = lastSeen = now; force = !!forced;
+  sum = Object.fromEntries(KEYS.map(k => [k, 0])); n = 0; smooth = null; descs = []; liveMood = '';
+}
+function toCounted(desc, now){
+  phase = 'counted'; lastDesc = desc; lastDescT = now; diffHits = 0;
+}
+function toIdle(text, sub){
+  phase = 'idle'; smooth = null; liveMood = '';
+  if (running) showLive(text || WAIT_TEXT, sub || '');
+}
+
+function commit(mood, now){
+  log.push(mood); people.push(meanDesc(descs));
+  save(); renderPanel();
+  toCounted(people[people.length - 1], now);
+  liveMood = mood;
+  showLive(`Terhitung: ${MOODS[mood].emoji} ${MOODS[mood].id}`, 'Terima kasih! Silakan orang berikutnya.', mood);
+  if (log.length >= roundSize) finishRound();
+}
+
+// det = {scores, desc|null} untuk wajah terbesar, atau null bila tidak ada wajah
+function step(det, now){
+  if (phase === 'paused') return;
+  if (det) lastSeen = now;
+
+  if (phase === 'idle') {
+    if (!det) { showLive(WAIT_TEXT, ''); return; }
+    startReading(now, false);
+  }
+
+  if (phase === 'reading') {
+    if (!det) { if (now - lastSeen > LOST_MS) toIdle(); return; }
+    if (det.desc) {
+      if (!force) {                                   // orang ini sudah dihitung di ronde ini?
+        const i = findPerson(det.desc);
+        if (i >= 0) {
+          toCounted(people[i], now); liveMood = log[i];
+          showLive('Sudah terhitung ✓', `Tadi: ${MOODS[log[i]].id}. Silakan orang berikutnya.`, log[i]);
+          return;
+        }
+      }
+      descs.push(det.desc);
+    }
+    const s = det.scores;
+    smooth = smooth ? Object.fromEntries(KEYS.map(k => [k, smooth[k] * 0.6 + s[k] * 0.4])) : s;
+    KEYS.forEach(k => sum[k] += s[k]); n++;
+    const elapsed = now - readStart;
+    liveMood = best(smooth);
+    showLive(`${MOODS[liveMood].emoji} ${MOODS[liveMood].id}`, 'Tahan sebentar, sedang membaca…',
+             liveMood, Math.min(1, elapsed / HOLD_MS));
+    if (elapsed >= HOLD_MS && (n >= 3 || elapsed >= MAX_HOLD_MS)) {
+      commit(best(Object.fromEntries(KEYS.map(k => [k, sum[k] / n]))), now);
+    }
+    return;
+  }
+
+  if (phase === 'counted') {
+    if (!det) { if (now - lastSeen >= LEAVE_MS) toIdle(); return; }
+    // Orang berikutnya langsung maju tanpa jeda: ciri wajahnya berbeda dua kali berturut-turut
+    if (det.desc && lastDesc) {
+      lastDescT = now;
+      if (dist(det.desc, lastDesc) > DIFF_T) { if (++diffHits >= 2) startReading(now, false); }
+      else diffHits = 0;
+    }
+  }
+}
+
+
+/* ===== [JS 7] RONDE =====
+   finishRound : simpan ringkasan ke riwayat, kosongkan ronde, tampilkan ringkasan + hitung mundur.
+   newRound    : tutup ringkasan dan mulai menghitung lagi. Riwayat tetap ada. */
+function finishRound(){
+  if (!log.length) return;
+  const c = tally(log), t = log.length;
+  history.unshift({t: Date.now(), n: t, c});
+  history.length = Math.min(history.length, MAX_HISTORY);
+  log = []; people = []; lastDesc = null;
+  save(); renderHistory();
+
+  phase = 'paused'; face = null; drawFace();
+  $('live').hidden = true;
+  $('summaryRows').replaceChildren(...KEYS.map(k => {
+    const pct = Math.round(c[k] / t * 100);
+    return barRow('sumrow', k, c[k], pct, `${c[k]} (${pct}%)`);
+  }));
+  let left = SUMMARY_S;
+  const note = () => { $('summaryNote').textContent = `${t} orang terhitung. Ronde baru dimulai dalam ${left} detik.`; };
+  note();
+  $('summary').hidden = false;
+  clearInterval(summaryTimer);
+  summaryTimer = setInterval(() => { if (--left <= 0) newRound(); else note(); }, 1000);
+  renderButtons();
+}
+function newRound(){
+  clearInterval(summaryTimer);
+  $('summary').hidden = true;
+  phase = 'idle'; face = null;
+  renderPanel();
+  if (running) showLive('Ronde baru', WAIT_TEXT + '.');
+}
+function undoLast(){
+  if (phase === 'paused' || !log.length) return;
+  const m = log.pop(); people.pop(); lastDesc = null;
+  save(); renderPanel();
+  toIdle('Hitungan terakhir dibatalkan', `${MOODS[m].id} dikurangi satu.`);
+}
+function resetRound(){
+  if (!log.length || !confirm('Hapus hitungan ronde ini tanpa menyimpannya ke riwayat?')) return;
+  log = []; people = []; lastDesc = null;
+  save(); renderPanel(); toIdle();
+}
+function downloadCsv(){
+  const rows = [['waktu', 'jumlah', ...KEYS]]
+    .concat(history.map(h => [new Date(h.t).toISOString(), h.n, ...KEYS.map(k => h.c[k])]));
+  const url = URL.createObjectURL(new Blob([rows.map(r => r.join(',')).join('\r\n') + '\r\n'], {type:'text/csv'}));
+  const a = el('a'); a.href = url; a.download = 'riwayat-mood.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+
+/* ===== [JS 8] MEMUAT MODEL =====
+   Wajib   : tinyFaceDetector (posisi wajah) + faceExpressionNet (ekspresi).
+   Opsional: faceLandmark68TinyNet + faceRecognitionNet, untuk mengenali apakah wajah di depan
+             kamera sudah pernah dihitung. Bila gagal dimuat, aplikasi tetap jalan tanpa fitur itu. */
 async function loadModels(){
   btnStart.disabled = true;
   if (!window.faceapi) {
@@ -180,13 +477,21 @@ async function loadModels(){
     btnStart.textContent = 'Coba lagi'; btnStart.disabled = false;
     return;
   }
-  say('Memuat model…');
+  say('Memuat model…', 'Butuh beberapa detik saat pertama kali.');
+  const optional = Promise.all([
+    faceapi.nets.faceLandmark68TinyNet.loadFromUri(MODEL_URL),
+    faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL),
+  ]).then(() => true, e => { console.warn('Model pengenal wajah tidak termuat:', e); return false; });
   try {
     await Promise.all([
       faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
       faceapi.nets.faceExpressionNet.loadFromUri(MODEL_URL),
     ]);
+    idReady = await optional;
     modelsReady = true;
+    $('privacy').textContent += idReady
+      ? ' Ciri wajah dipakai sementara di memori untuk mencegah hitung ganda, dan dibuang saat ronde selesai atau halaman ditutup.'
+      : ' Pencegahan hitung ganda tidak aktif (model pengenal wajah gagal dimuat).';
     say('Model siap.', 'Tekan “Mulai kamera”.');
     btnStart.textContent = 'Mulai kamera';
   } catch (e) {
@@ -196,13 +501,11 @@ async function loadModels(){
   btnStart.disabled = false;
 }
 
-/* ===== [JS 6] MENYALAKAN KAMERA =====
-   1) Matikan stream lama (penting saat ganti kamera) - ini juga menaikkan nomor sesi.
-   2) Minta izin lewat getUserMedia - hanya tersedia di https/localhost. Tombol Mulai
-      dinonaktifkan selama menunggu agar tidak bisa diklik dua kali.
-   3) Setelah tiap await, cek nomor sesi: bila sudah berubah (pengguna menekan Hentikan,
-      tab disembunyikan, dsb.), stream yang baru didapat langsung dimatikan lagi.
-   4) Sambungkan stream ke <video>, lalu mulai loop deteksi. */
+
+/* ===== [JS 9] KAMERA =====
+   startCamera: matikan stream lama, minta izin, cek nomor sesi setelah tiap await
+                (bila berubah, stream yang baru didapat langsung dimatikan lagi), lalu mulai loop.
+   stopCamera : naikkan nomor sesi, hentikan semua track (lampu kamera padam), bersihkan tampilan. */
 async function startCamera(){
   stopCamera();
   const my = session;
@@ -211,7 +514,7 @@ async function startCamera(){
     return;
   }
   starting = true; btnStart.disabled = true;
-  say('Menyalakan kamera…');
+  say('Menyalakan kamera…', 'Izinkan akses kamera bila browser bertanya.');
 
   const size = {width:{ideal:640}, height:{ideal:480}};
   let s;
@@ -245,8 +548,8 @@ async function startCamera(){
   stream = s;
   const track = s.getVideoTracks()[0];
   const set = track.getSettings ? track.getSettings() : {};
-  // Cermin ditentukan dari kamera yang BENAR-BENAR didapat, bukan dari yang diminta.
-  // Webcam laptop biasanya tidak melaporkan facingMode -> dianggap kamera depan.
+  // Cermin ditentukan dari kamera yang BENAR-BENAR didapat. Webcam laptop biasanya
+  // tidak melaporkan facingMode -> dianggap kamera depan.
   mirror = set.facingMode ? set.facingMode === 'user' : (deviceId ? true : facing === 'user');
   if (set.facingMode === 'user' || set.facingMode === 'environment') facing = set.facingMode;
   track.addEventListener('ended', () => {            // kamera dicabut / diambil alih sistem
@@ -263,45 +566,47 @@ async function startCamera(){
   }
   if (my !== session) return;
 
-  // Daftar kamera (label & id baru tersedia setelah izin diberikan) untuk tombol Ganti kamera
-  try {
-    cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
-  } catch { cams = []; }
+  try { cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput'); }
+  catch { cams = []; }
   if (my !== session) return;
   btnFlip.hidden = cams.length < 2;
 
+  // Layar dijaga tetap menyala selama kamera aktif (berguna untuk layar pajangan)
+  try { wakeLock = await navigator.wakeLock?.request('screen') ?? null; } catch { wakeLock = null; }
+  if (my !== session) { wakeLock?.release().catch(() => {}); wakeLock = null; return; }
+
   syncCanvas();
   overlay.hidden = true; stat.hidden = false;
-  btnStart.textContent = 'Hentikan'; btnStart.disabled = false; btnFlip.disabled = false;
+  btnStart.textContent = 'Hentikan kamera'; btnStart.disabled = false; btnFlip.disabled = false;
   starting = false; running = true;
-  smooth = null; fps = 0; errCount = 0; lastT = lastFaceT = performance.now();
+  fps = 0; errCount = 0; lastT = performance.now();
+  if (phase !== 'paused') toIdle();
+  renderButtons();
   loop(my);
 }
 
-/* Menyamakan resolusi canvas dengan video. Dipanggil saat mulai dan tiap kali ukuran video
-   berubah (mis. HP diputar), supaya kotak wajah tetap jatuh tepat di atas gambar. */
+// Menyamakan resolusi canvas dengan video, juga saat ukuran video berubah (HP diputar).
 function syncCanvas(){
   if (!video.videoWidth) return;
   if (canvas.width !== video.videoWidth)   canvas.width  = video.videoWidth;
   if (canvas.height !== video.videoHeight) canvas.height = video.videoHeight;
 }
 
-/* ===== [JS 7] MEMATIKAN KAMERA =====
-   Menaikkan nomor sesi (membatalkan semua proses async yang masih berjalan), menghentikan
-   semua track (lampu kamera padam), membersihkan canvas dan panel, mengembalikan tombol. */
 function stopCamera(){
   session++;
   running = false; starting = false;
   if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
   video.srcObject = null;
-  ctx.clearRect(0,0,canvas.width,canvas.height);
-  resetPanel();
+  wakeLock?.release().catch(() => {}); wakeLock = null;
+  face = null; drawFace();
+  if (phase !== 'paused') phase = 'idle';      // pembacaan yang belum selesai dibatalkan, hitungan tetap
+  $('live').hidden = true; stat.hidden = true;
   btnStart.textContent = 'Mulai kamera'; btnStart.disabled = !modelsReady;
-  btnFlip.disabled = true; stat.hidden = true;
+  btnFlip.disabled = true;
+  renderButtons();
 }
 
-/* Ganti kamera. Di HP (kamera melaporkan facingMode) cukup bolak-balik depan/belakang.
-   Di desktop facingMode tidak berarti, jadi berpindah ke kamera berikutnya lewat deviceId. */
+// Di HP (kamera melaporkan facingMode) bolak-balik depan/belakang; di desktop pindah ke kamera berikutnya.
 function flipCamera(){
   const set = stream?.getVideoTracks()[0]?.getSettings?.() || {};
   if (set.facingMode === 'user' || set.facingMode === 'environment') {
@@ -316,30 +621,38 @@ function flipCamera(){
   startCamera();
 }
 
-/* ===== [JS 8] MOOD DOMINAN =====
-   Mengembalikan kunci ekspresi dengan probabilitas tertinggi. */
-function topMood(expr){ return KEYS.reduce((a,k) => expr[k] > expr[a] ? k : a, KEYS[0]); }
 
-/* ===== [JS 9] LOOP DETEKSI (inti aplikasi) =====
-   Tiap putaran:
-   a) deteksi semua wajah + ekspresinya pada frame video saat ini,
-   b) hitung fps (dirata-rata agar angkanya stabil),
-   c) gambar kotak dan label di canvas,
-   d) ambil wajah terbesar, haluskan nilainya dengan EMA:
-        baru = lama + SMOOTH * (terukur - lama)
-      lalu perbarui panel. Bila wajah hilang lebih dari NO_FACE_MS, panel direset,
-   e) jadwalkan putaran berikutnya, paling cepat FRAME_MS setelah putaran ini dimulai.
-   Parameter `my` adalah nomor sesi saat loop dimulai: bila kamera sudah dihentikan atau
-   dimulai ulang, loop lama berhenti sendiri sehingga tidak pernah ada dua loop sekaligus. */
+/* ===== [JS 10] LOOP DETEKSI =====
+   Tiap putaran: deteksi wajah + ekspresi, pilih wajah terbesar yang cukup dekat, teruskan ke step().
+   Ciri wajah (lebih berat dihitung) hanya diminta saat dibutuhkan: beberapa kali di awal pembacaan,
+   dan sesekali setelah seseorang dihitung untuk tahu apakah orangnya sudah berganti.
+   Parameter `my` = nomor sesi saat loop dimulai, sehingga tidak pernah ada dua loop sekaligus. */
 async function loop(my){
   if (my !== session) return;
   const t0 = performance.now();
-  let faces = [];
+  let count = 0;
   try {
-    if (video.readyState >= 2 && video.videoWidth) {
-      faces = await faceapi
-        .detectAllFaces(video, new faceapi.TinyFaceDetectorOptions({inputSize:224, scoreThreshold:0.5}))
-        .withFaceExpressions();
+    if (phase !== 'paused' && video.readyState >= 2 && video.videoWidth) {
+      const wantDesc = idReady && (
+        (phase === 'reading' && descs.length < 3) ||
+        (phase === 'counted' && lastDesc && t0 - lastDescT >= 400));
+      const task = faceapi.detectAllFaces(video, new faceapi.TinyFaceDetectorOptions({inputSize:320, scoreThreshold:0.5}));
+      const all = wantDesc
+        ? await task.withFaceLandmarks(true).withFaceExpressions().withFaceDescriptors()
+        : await task.withFaceExpressions();
+      if (my !== session) return;
+      count = all.length;
+      const minH = video.videoHeight * MIN_FACE;
+      const big = all.filter(d => d.detection.box.height >= minH)
+                     .sort((a, b) => b.detection.box.area - a.detection.box.area)[0];
+      const now = performance.now();
+      if (big) {
+        face = big.detection.box;
+        step({scores: moodScores(big.expressions), desc: big.descriptor || null}, now);
+      } else {
+        face = null;
+        step(null, now);
+      }
     }
     errCount = 0;
   } catch (e) {
@@ -355,99 +668,66 @@ async function loop(my){
   const now = performance.now();
   const inst = 1000 / Math.max(1, now - lastT); lastT = now;
   fps = fps ? fps * 0.8 + inst * 0.2 : inst;
-  stat.textContent = `${faces.length} wajah · ${fps.toFixed(0)} fps`;
-
-  draw(faces);
-
-  if (faces.length) {
-    lastFaceT = now;
-    // Panel mengikuti wajah terbesar (paling dekat ke kamera)
-    const main = faces.reduce((a,f) => f.detection.box.area > a.detection.box.area ? f : a);
-    if (!smooth) smooth = Object.fromEntries(KEYS.map(k => [k, main.expressions[k]]));
-    else KEYS.forEach(k => smooth[k] += SMOOTH * (main.expressions[k] - smooth[k]));
-    renderPanel(smooth);
-  } else if (smooth && now - lastFaceT > NO_FACE_MS) {
-    resetPanel();
-  }
+  stat.textContent = `${count} wajah · ${fps.toFixed(0)} fps`;
+  drawFace();
 
   const next = () => requestAnimationFrame(() => loop(my));
   const wait = FRAME_MS - (performance.now() - t0);
   wait > 4 ? setTimeout(next, wait) : next();
 }
 
-/* ===== [JS 10] MENGGAMBAR DI CANVAS =====
-   Untuk tiap wajah: kotak berwarna sesuai mood + label 'emoji nama persen'.
-   Video kamera depan dicerminkan lewat CSS, sedangkan canvas tidak (agar teks tetap terbaca),
-   jadi koordinat x kotak dibalik manual: x' = W - x - lebar.
-   Label pindah ke bawah kotak bila tidak muat di atas, dan dijepit agar tidak keluar canvas. */
-function draw(faces){
+/* Kotak di sekeliling wajah yang sedang dibaca (warna mood) atau yang sudah dihitung (putih).
+   Video dicerminkan lewat CSS sedangkan canvas tidak, jadi x dibalik manual: x' = W - x - lebar. */
+function drawFace(){
   const W = canvas.width, H = canvas.height;
-  ctx.clearRect(0,0,W,H);
-  const fs = Math.max(14, Math.round(W/36)), th = fs + 8;
-  ctx.lineWidth = Math.max(2, W/240);
-  ctx.font = `600 ${fs}px system-ui,sans-serif`;
-  ctx.textBaseline = 'bottom';
-  for (const f of faces) {
-    const b = f.detection.box, k = topMood(f.expressions), m = MOODS[k];
-    const x = mirror ? W - b.x - b.width : b.x;   // video dicerminkan lewat CSS, kotak dicerminkan manual
-    ctx.strokeStyle = m.color;
-    ctx.strokeRect(x, b.y, b.width, b.height);
-    const label = `${m.emoji} ${m.id} ${(f.expressions[k]*100).toFixed(0)}%`;
-    const tw = ctx.measureText(label).width + 12;
-    const lx = Math.max(0, Math.min(x - ctx.lineWidth/2, W - tw));
-    let ly = b.y >= th ? b.y                                   // di atas kotak
-           : b.y + b.height + th <= H ? b.y + b.height + th    // di bawah kotak
-           : b.y + th;                                         // di dalam kotak (wajah memenuhi frame)
-    ly = Math.max(th, Math.min(ly, H));
-    ctx.fillStyle = m.color; ctx.fillRect(lx, ly - th, tw, th);
-    ctx.fillStyle = '#0b0e12'; ctx.fillText(label, lx + 6, ly - 3);
-  }
+  ctx.clearRect(0, 0, W, H);
+  if (!face || (phase !== 'reading' && phase !== 'counted')) return;
+  const x = mirror ? W - face.x - face.width : face.x;
+  ctx.lineWidth = Math.max(3, W / 160);
+  ctx.strokeStyle = phase === 'counted' ? '#ffffff' : (MOODS[liveMood]?.color || '#e8edf2');
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x, face.y, face.width, face.height, W / 40);
+  else ctx.rect(x, face.y, face.width, face.height);
+  ctx.stroke();
 }
 
-/* ===== [JS 11] MEMPERBARUI PANEL =====
-   renderPanel: menulis emoji, nama mood, tingkat keyakinan, serta lebar dan angka ke-7 bar.
-   resetPanel : mengembalikan panel ke keadaan "belum ada wajah" (nama, warna, dan semua bar). */
-function renderPanel(e){
-  const k = topMood(e), m = MOODS[k];
-  $('emoji').textContent = m.emoji;
-  if ($('moodName').textContent !== m.id) $('moodName').textContent = m.id;   // hindari pengumuman aria-live berulang
-  $('moodName').style.color = m.color;
-  $('moodConf').textContent = `Keyakinan ${(e[k]*100).toFixed(0)}%`;
-  for (const key of KEYS) setBar(key, e[key] * 100);
-}
-function resetPanel(){
-  smooth = null;
-  $('emoji').textContent = '🙂';
-  if ($('moodName').textContent !== '—') $('moodName').textContent = '—';
-  $('moodName').style.color = '';
-  $('moodConf').textContent = 'Belum ada wajah terdeteksi';
-  for (const key of KEYS) setBar(key, 0);
-}
-function setBar(key, p){
-  $('b-'+key).style.width = p.toFixed(1) + '%';
-  $('p-'+key).textContent = p.toFixed(0) + '%';
-  $('r-'+key).setAttribute('aria-valuenow', p.toFixed(0));
-}
 
-/* ===== [JS 12] EVENT & START =====
-   - Tombol utama: Coba lagi (model belum siap) / Mulai / Hentikan.
-   - Tombol Ganti kamera.
-   - Ukuran video berubah (HP diputar) -> canvas disesuaikan.
-   - Kamera dimatikan otomatis saat tab disembunyikan (hemat baterai, privasi),
-     termasuk bila saat itu masih menunggu izin kamera.
-   - loadModels() dipanggil sekali saat halaman dibuka. */
+/* ===== [JS 11] EVENT & START ===== */
 btnStart.onclick = () => {
   if (!modelsReady) { window.faceapi ? loadModels() : location.reload(); return; }
-  if (running) { stopCamera(); say('Kamera dihentikan.'); }
+  if (running) { stopCamera(); say('Kamera dihentikan.', 'Hitungan tetap tersimpan.'); }
   else startCamera();
 };
 btnFlip.onclick = flipCamera;
+// Paksa hitung orang yang sedang di depan kamera (melewati pengecekan "sudah terhitung")
+$('btnNext').onclick = () => { if (running && phase !== 'paused') startReading(performance.now(), true); };
+$('btnUndo').onclick = undoLast;
+$('btnFinish').onclick = finishRound;
+$('btnReset').onclick = resetRound;
+$('btnNewRound').onclick = newRound;
+$('btnCsv').onclick = downloadCsv;
+$('btnClear').onclick = () => {
+  if (confirm('Hapus seluruh riwayat ronde?')) { history = []; save(); renderHistory(); }
+};
+$('roundSize').onchange = e => {
+  const v = Math.round(Number(e.target.value));
+  roundSize = Number.isFinite(v) ? Math.min(999, Math.max(1, v)) : roundSize;
+  e.target.value = roundSize;
+  save(); renderPanel();
+  if (phase !== 'paused' && log.length >= roundSize) finishRound();
+};
 video.addEventListener('resize', syncCanvas);
+// Kamera dimatikan saat tab disembunyikan (privasi, baterai), termasuk bila masih menunggu izin
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && (running || starting)) { stopCamera(); say('Kamera dihentikan.'); }
+  if (document.hidden && (running || starting)) { stopCamera(); say('Kamera dihentikan.', 'Tab sempat disembunyikan. Hitungan tetap tersimpan.'); }
 });
 
+restore();
+$('roundSize').value = roundSize;
+renderPanel(); renderHistory();
+if (log.length >= roundSize) finishRound();
 loadModels();
+})();
 </script>
 </body>
 </html>
