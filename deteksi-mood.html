@@ -183,6 +183,14 @@
    MAX_HISTORY  : jumlah ronde yang disimpan di riwayat. */
 const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model/';
 const HOLD_MS = 2500, MAX_HOLD_MS = 6000, LOST_MS = 800, LEAVE_MS = 1500;
+/* MIN_CLEAR       : nilai minimum agar Senang/Antusias/Cemas dianggap jelas. Model memberi nilai
+                     "neutral" sangat tinggi untuk hampir semua wajah, jadi Netral tidak diadu langsung:
+                     ia hanya dipilih bila tidak ada mood lain yang mencapai MIN_CLEAR.
+                     Turunkan bila masih terlalu sering Netral, naikkan bila terlalu jarang.
+   NEUTRAL_HOLD_MS : lama menunggu ekspresi muncul sebelum akhirnya dihitung Netral.
+   WINDOW_MS       : yang dinilai adalah rata-rata selama jendela waktu terakhir ini, supaya
+                     ekspresi yang baru muncul tidak tenggelam oleh detik-detik awal yang datar. */
+const MIN_CLEAR = 0.25, NEUTRAL_HOLD_MS = 5000, WINDOW_MS = 1500;
 const SUMMARY_S = 15, MIN_FACE = 0.15, FRAME_MS = 100;
 const SAME_T = 0.55, DIFF_T = 0.6;
 const MAX_ERRORS = 30, MAX_HISTORY = 200;
@@ -229,7 +237,7 @@ let facing = 'user', deviceId = null, mirror = true, cams = [], wakeLock = null;
 let lastT = 0, fps = 0, errCount = 0;
 
 let phase = 'idle', roundSize = 50, log = [], people = [], history = [];
-let readStart = 0, lastSeen = 0, sum = null, n = 0, smooth = null, descs = [], force = false;
+let readStart = 0, lastSeen = 0, samples = [], smooth = null, descs = [], force = false;
 let lastDesc = null, lastDescT = 0, diffHits = 0;
 let face = null, liveMood = '';
 let summaryTimer = null;
@@ -330,7 +338,12 @@ const WAIT_TEXT = 'Silakan berdiri di depan kamera';
    reading -> dibaca HOLD_MS, nilai dirata-rata -> commit() -> counted
               (bila ciri wajahnya cocok dengan orang yang sudah dihitung, langsung ke counted tanpa menambah)
    counted -> wajah pergi LEAVE_MS -> idle, ATAU wajah berganti orang -> reading */
-function best(s){ return KEYS.reduce((a,k) => s[k] > s[a] ? k : a, KEYS[0]); }
+// Mood terkuat di antara Senang/Antusias/Cemas; Netral hanya bila tidak ada yang cukup jelas.
+const EXPRESSIVE = KEYS.filter(k => k !== 'netral');
+function best(s){
+  const k = EXPRESSIVE.reduce((a,k) => s[k] > s[a] ? k : a, EXPRESSIVE[0]);
+  return s[k] >= MIN_CLEAR ? k : 'netral';
+}
 function dist(a, b){ let s = 0; for (let i = 0; i < a.length; i++) { const d = a[i] - b[i]; s += d * d; } return Math.sqrt(s); }
 function meanDesc(list){
   if (!list.length) return null;
@@ -346,7 +359,7 @@ function findPerson(desc){
 
 function startReading(now, forced){
   phase = 'reading'; readStart = lastSeen = now; force = !!forced;
-  sum = Object.fromEntries(KEYS.map(k => [k, 0])); n = 0; smooth = null; descs = []; liveMood = '';
+  samples = []; smooth = null; descs = []; liveMood = '';
 }
 function toCounted(desc, now){
   phase = 'counted'; lastDesc = desc; lastDescT = now; diffHits = 0;
@@ -390,13 +403,21 @@ function step(det, now){
     }
     const s = det.scores;
     smooth = smooth ? Object.fromEntries(KEYS.map(k => [k, smooth[k] * 0.6 + s[k] * 0.4])) : s;
-    KEYS.forEach(k => sum[k] += s[k]); n++;
+    samples.push({t: now, s});
+    while (samples.length > 1 && now - samples[0].t > WINDOW_MS) samples.shift();
+    const n = samples.length;
     const elapsed = now - readStart;
     liveMood = best(smooth);
-    showLive(`${MOODS[liveMood].emoji} ${MOODS[liveMood].id}`, 'Tahan sebentar, sedang membaca…',
-             liveMood, Math.min(1, elapsed / HOLD_MS));
+    const flat = liveMood === 'netral';
+    showLive(flat ? 'Tunjukkan perasaanmu' : `${MOODS[liveMood].emoji} ${MOODS[liveMood].id}`,
+             flat ? 'Senyum, terkejut, atau cemas? Tanpa ekspresi dihitung Netral.' : 'Tahan sebentar, sedang membaca…',
+             flat ? '' : liveMood, Math.min(1, elapsed / (flat ? NEUTRAL_HOLD_MS : HOLD_MS)));
     if (elapsed >= HOLD_MS && (n >= 3 || elapsed >= MAX_HOLD_MS)) {
-      commit(best(Object.fromEntries(KEYS.map(k => [k, sum[k] / n]))), now);
+      // Rata-rata jendela waktu terakhir. Mood yang jelas langsung dihitung;
+      // Netral baru dihitung setelah orangnya diberi waktu sampai NEUTRAL_HOLD_MS.
+      const avg = Object.fromEntries(KEYS.map(k => [k, samples.reduce((a, x) => a + x.s[k], 0) / n]));
+      const m = best(avg);
+      if (m !== 'netral' || elapsed >= NEUTRAL_HOLD_MS) commit(m, now);
     }
     return;
   }
