@@ -139,6 +139,11 @@
         <option value="1280x720">1280×720 (HD)</option>
         <option value="1920x1080">1920×1080 (Full HD)</option>
       </select>
+      <select id="selSound" aria-label="Keluaran suara" title="Keluaran suara">
+        <option value="mati">Suara: mati</option>
+        <option value="nada">Suara: nada</option>
+        <option value="ucapan">Suara: nada + ucapan</option>
+      </select>
       <button id="btnFull" title="Layar penuh (tombol F)">Layar penuh</button>
     </div>
   </section>
@@ -261,6 +266,8 @@ const btnStart = $('btnStart'), btnFlip = $('btnFlip');
 let modelsReady = false, idReady = false;
 let stream = null, running = false, starting = false, session = 0;
 let facing = 'user', deviceId = null, mirror = true, cams = [], wakeLock = null;
+let sound = 'ucapan';            // keluaran suara: 'mati' | 'nada' | 'ucapan' (nada + ucapan)
+let actx = null;                 // AudioContext, dibuat saat pertama dibutuhkan
 let res = '640x480';             // resolusi kamera yang DIMINTA; kamera boleh memberi yang terdekat
 const RES_OK = /^(640x480|1280x720|1920x1080)$/;
 let lastT = 0, fps = 0, errCount = 0;
@@ -278,7 +285,7 @@ let inputSize = 320, detOpts = null, slow = 0, lastStatT = 0, lastTotal = -1, re
    Hanya angka yang disimpan (ukuran ronde, daftar mood ronde berjalan, riwayat ronde),
    supaya hitungan tidak hilang bila halaman dimuat ulang. */
 function save(){
-  try { localStorage.setItem(STORE_KEY, JSON.stringify({roundSize, log, history, res})); } catch {}
+  try { localStorage.setItem(STORE_KEY, JSON.stringify({roundSize, log, history, res, sound})); } catch {}
 }
 function restore(){
   try {
@@ -286,6 +293,7 @@ function restore(){
     if (!d) return;
     if (Number.isInteger(d.roundSize) && d.roundSize >= 1 && d.roundSize <= 999) roundSize = d.roundSize;
     if (typeof d.res === 'string' && RES_OK.test(d.res)) res = d.res;
+    if (['mati', 'nada', 'ucapan'].includes(d.sound)) sound = d.sound;
     if (Array.isArray(d.log)) log = d.log.filter(m => m in MOODS);
     if (Array.isArray(d.history)) history = d.history
       .filter(h => h && Number.isFinite(h.t) && h.c && KEYS.every(k => Number.isFinite(h.c[k])))
@@ -375,6 +383,48 @@ function showLive(word, sub, mood, progress){
 }
 const WAIT_TEXT = 'Silakan berdiri di depan kamera';
 
+/* Keluaran suara.
+   tone()  : nada pendek berurutan lewat Web Audio (tanpa berkas suara). Tiap mood punya nadanya sendiri.
+   speak() : ucapan lewat Web Speech API dengan suara bahasa Indonesia bila perangkat menyediakannya.
+   Browser baru mengizinkan suara setelah ada interaksi pengguna (klik/tombol), jadi unlockAudio()
+   dipanggil pada interaksi pertama. Sebelum itu suara dilewati tanpa error. */
+const TONES = {senang:[659, 880], antusias:[659, 880, 1175], cemas:[440, 370], netral:[523]};
+function unlockAudio(){
+  if (sound === 'mati') return null;
+  try {
+    actx ||= new (window.AudioContext || window.webkitAudioContext)();
+    if (actx.state === 'suspended') actx.resume().catch(() => {});
+  } catch { actx = null; }
+  return actx;
+}
+function tone(freqs, dur = 0.16){
+  const a = unlockAudio();
+  if (!a || a.state !== 'running') return;
+  let t = a.currentTime + 0.01;
+  for (const f of freqs) {
+    const o = a.createOscillator(), g = a.createGain();
+    o.type = 'sine'; o.frequency.value = f;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.22, t + 0.02);     // naik-turun halus supaya tidak "klik"
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(a.destination);
+    o.start(t); o.stop(t + dur + 0.03);
+    t += dur * 0.85;
+  }
+}
+function speak(text){
+  if (sound !== 'ucapan' || !window.speechSynthesis) return;
+  try {
+    speechSynthesis.cancel();                                 // ucapan lama dipotong, tidak menumpuk
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'id-ID';
+    const v = speechSynthesis.getVoices().find(v => /^id\b/i.test(v.lang));
+    if (v) u.voice = v;
+    speechSynthesis.speak(u);
+  } catch {}
+}
+function hush(){ try { window.speechSynthesis?.cancel(); } catch {} }
+
 
 /* ===== [JS 6] LOGIKA PENGHITUNGAN =====
    idle    -> ada wajah -> reading
@@ -419,7 +469,8 @@ function commit(mood, now){
   liveMood = mood;
   $('stage').style.setProperty('--flash', MOODS[mood].color); replay($('stage'), 'flash');
   showLive(`Terhitung: ${MOODS[mood].emoji} ${MOODS[mood].id}`, 'Terima kasih! Silakan orang berikutnya.', mood);
-  if (log.length >= roundSize) finishRound();
+  if (log.length >= roundSize) finishRound();       // suara ronde selesai menggantikan suara hitungan
+  else { tone(TONES[mood]); speak(`${MOODS[mood].id}. Terima kasih, silakan orang berikutnya.`); }
 }
 
 // det = {scores, desc|null} untuk wajah terbesar, atau null bila tidak ada wajah
@@ -444,6 +495,7 @@ function step(det, now){
         if (i >= 0) {
           toCounted(people[i], now); liveMood = log[i];
           showLive('Sudah terhitung ✓', `Tadi: ${MOODS[log[i]].id}. Silakan orang berikutnya.`, log[i]);
+          tone([330, 330], 0.1); speak('Sudah terhitung.');
           return;
         }
       }
@@ -505,6 +557,8 @@ function finishRound(){
   const note = () => { $('summaryNote').textContent =
     `${t} orang terhitung, paling banyak ${MOODS[topK].emoji} ${MOODS[topK].id}. Ronde baru dimulai dalam ${left} detik.`; };
   note();
+  tone([523, 659, 784, 1047]);
+  speak(`Ronde selesai. ${t} orang terhitung, paling banyak ${MOODS[topK].id}.`);
   $('summary').hidden = false;
   clearInterval(summaryTimer);
   summaryTimer = setInterval(() => { if (--left <= 0) newRound(); else note(); }, 1000);
@@ -522,6 +576,7 @@ function undoLast(){
   const m = log.pop(); people.pop(); lastDesc = null;
   save(); renderPanel();
   toIdle('Hitungan terakhir dibatalkan', `${MOODS[m].id} dikurangi satu.`);
+  tone([392, 330], 0.12); speak('Hitungan terakhir dibatalkan.');
 }
 function resetRound(){
   if (!log.length || !confirm('Hapus hitungan ronde ini tanpa menyimpannya ke riwayat?')) return;
@@ -717,6 +772,7 @@ function stopCamera(){
   if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
   video.srcObject = null;
   wakeLock?.release().catch(() => {}); wakeLock = null;
+  hush();
   face = null; drawFace();
   if (phase !== 'paused') phase = 'idle';      // pembacaan yang belum selesai dibatalkan, hitungan tetap
   $('live').hidden = true; stat.hidden = true;
@@ -830,6 +886,16 @@ btnStart.onclick = () => {
   if (running) { stopCamera(); say('Kamera dihentikan.', 'Hitungan tetap tersimpan.'); }
   else startCamera();
 };
+// Keluaran suara: pilihan disimpan; saat dinyalakan langsung terdengar contoh sebagai konfirmasi
+$('selSound').onchange = e => {
+  if (!['mati', 'nada', 'ucapan'].includes(e.target.value)) return;
+  sound = e.target.value; save();
+  if (sound === 'mati') { hush(); return; }
+  unlockAudio();
+  setTimeout(() => { tone([659, 880]); speak('Suara aktif.'); }, 120);   // beri waktu AudioContext menyala
+};
+// Suara baru diizinkan browser setelah interaksi pertama
+['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, unlockAudio, {passive: true}));
 // Layar penuh (disembunyikan bila browser tidak mendukung, mis. iPhone)
 const btnFull = $('btnFull');
 btnFull.hidden = !document.fullscreenEnabled;
@@ -886,6 +952,7 @@ document.addEventListener('visibilitychange', () => {
 restore();
 $('roundSize').value = roundSize;
 $('selRes').value = res;
+$('selSound').value = sound;
 renderPanel(); renderHistory();
 if (log.length >= roundSize) finishRound();
 loadModels();
